@@ -29,6 +29,11 @@ services:
     ports:
       - '${MIRROR_HTTP_PORT:-7880}:7880/tcp'
       - '40000-40015:40000-40015/udp'
+    # Named volumes start out owned by the image's node user; host bind mounts would be root-owned.
     volumes:
-      - ./data:/app/data
-      - ./recordings:/app/recordings
+      - mirror-data:/app/data
+      - mirror-recordings:/app/recordings
+
+volumes:
+  mirror-data:
+  mirror-recordings:
