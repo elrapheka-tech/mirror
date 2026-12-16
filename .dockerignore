@@ -1,0 +1,12 @@
+.git
+.pnpm-store
+**/node_modules
+build
+data
+recordings
+test-results
+.env
+*.log
+.DS_Store
+Dockerfile
+docker-compose.yml

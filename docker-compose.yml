@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# Runs Mirror (signaling, media workers, recording) in one container.
+#   docker compose up --build
+# Values come from .env when present; see SETUP.md for every variable.
+
+services:
+  mirror:
+    build: .
+    image: mirror:latest
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Fixed inside the container; change the published ports below instead.
+      SIGNALING_HOST: 0.0.0.0
+      SIGNALING_PORT: 7880
+      WORKER_BINARY: build/native/sfu-worker
+      MEDIA_BIND_IP: 0.0.0.0
+      MEDIA_PORT_BASE: 40000
+      # One UDP port per worker. Keep this at or below the size of the UDP range published below.
+      WORKER_COUNT: ${WORKER_COUNT:-4}
+      # The address browsers send UDP to. 127.0.0.1 works only for a browser on this machine.
+      ANNOUNCED_IP: ${ANNOUNCED_IP:-127.0.0.1}
+      # The admin page sees requests from the Docker network, not localhost, so it needs a key.
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    ports:
+      - '${MIRROR_HTTP_PORT:-7880}:7880/tcp'
+      - '40000-40015:40000-40015/udp'
+    volumes:
+      - ./data:/app/data
+      - ./recordings:/app/recordings
