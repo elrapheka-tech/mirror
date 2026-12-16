@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   DEFAULT_NOTES_MODELS,
   DEFAULT_TRANSCRIBE_MODELS,
+  KEYLESS_PROVIDERS,
   NOTES_PROVIDERS,
   TRANSCRIBE_PROVIDERS,
   type AiSettings,
@@ -21,6 +22,8 @@ export interface AiProviderSetting {
   apiKey: string;
   /** Optional ISO 639-1 hint for transcription. */
   language: string;
+  /** Server address for a self-hosted provider; empty otherwise. */
+  baseUrl?: string;
 }
 
 export interface Settings {
@@ -34,8 +37,8 @@ export interface Settings {
 export interface PublicSettings {
   recordingEnabled: boolean;
   ai: {
-    transcribe: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean }) | null;
-    notes: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean }) | null;
+    transcribe: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean; hasPassword: boolean }) | null;
+    notes: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean; hasPassword: boolean }) | null;
   };
 }
 
@@ -51,7 +54,35 @@ export interface SettingsPatch {
 function hide(p: AiProviderSetting | null) {
   if (!p) return null;
   const { apiKey, ...rest } = p;
-  return { ...rest, hasKey: Boolean(apiKey) };
+  let hasPassword = false;
+  if (rest.baseUrl) {
+    // A password in the address is as secret as a key; the user name may stay.
+    const u = new URL(rest.baseUrl);
+    hasPassword = Boolean(u.password);
+    u.password = '';
+    rest.baseUrl = u.toString().replace(/\/$/, '');
+  }
+  return { ...rest, hasKey: Boolean(apiKey), hasPassword };
+}
+
+function cleanBaseUrl(raw: string, saved: string | undefined): string {
+  const value = raw.trim();
+  if (!value) throw new Error('enter the address of your Whisper server, such as https://whisper.example.com');
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    throw new Error('the Whisper server address must be a full URL, such as https://whisper.example.com');
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('the Whisper server address must start with https://');
+  // The browser never sees a saved password, so an address with the same user and no password keeps it.
+  if (saved && u.username && !u.password) {
+    const old = new URL(saved);
+    if (old.username === u.username && old.host === u.host) u.password = old.password;
+  }
+  u.search = '';
+  u.hash = '';
+  return u.toString().replace(/\/$/, '');
 }
 
 function cleanProvider(
@@ -68,7 +99,11 @@ function cleanProvider(
   const sameProvider = saved?.provider === provider;
   const apiKey =
     next.apiKey !== undefined ? String(next.apiKey).trim() : sameProvider ? saved!.apiKey : fallbackKey(provider);
-  if (!apiKey) throw new Error(`an API key is required for ${kind} with ${provider}`);
+  const keyless = KEYLESS_PROVIDERS.includes(provider);
+  if (!apiKey && !keyless) throw new Error(`an API key is required for ${kind} with ${provider}`);
+  const baseUrl = keyless
+    ? cleanBaseUrl(String(next.baseUrl ?? (sameProvider ? saved!.baseUrl : '') ?? ''), sameProvider ? saved!.baseUrl : undefined)
+    : undefined;
   const language = String(next.language ?? (sameProvider ? saved!.language : '') ?? '').trim().toLowerCase();
   if (language && !/^[a-z]{2,3}$/.test(language)) throw new Error('language must be a two-letter code such as "en"');
   return {
@@ -76,6 +111,7 @@ function cleanProvider(
     model: String(next.model ?? (sameProvider ? saved!.model : '') ?? '').trim(),
     apiKey,
     language,
+    ...(baseUrl ? { baseUrl } : {}),
   };
 }
 
@@ -125,6 +161,7 @@ export class SettingsStore {
             model: transcribe.model || DEFAULT_TRANSCRIBE_MODELS[transcribe.provider as TranscribeProvider],
             apiKey: transcribe.apiKey,
             language: transcribe.language || undefined,
+            baseUrl: transcribe.baseUrl || undefined,
           }
         : null,
       // Notes are written from the transcript, so they only run when transcription is on.

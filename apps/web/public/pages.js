@@ -271,6 +271,7 @@ const DEFAULT_MODELS = {
     xai: 'grok-voice-transcribe-2.0',
     mistral: 'voxtral-mini-transcribe-3',
     minimax: 'asr-1.0',
+    whisper: 'whisper.cpp',
   },
   notes: {
     anthropic: 'claude-opus-5-5',
@@ -291,6 +292,7 @@ function fillAi(ai) {
   $('#ai-t-provider').value = ai.transcribe?.provider ?? '';
   $('#ai-t-model').value = ai.transcribe?.model ?? '';
   $('#ai-t-language').value = ai.transcribe?.language ?? '';
+  $('#ai-t-url').value = ai.transcribe?.baseUrl ?? '';
   $('#ai-t-key').value = '';
   $('#ai-n-provider').value = ai.notes?.provider ?? '';
   $('#ai-n-model').value = ai.notes?.model ?? '';
@@ -301,6 +303,7 @@ function fillAi(ai) {
 function keyHint(kind, provider) {
   const saved = savedAi[kind];
   if (saved?.provider === provider && saved.hasKey) return '•••••••• saved';
+  if (provider === 'whisper') return 'If your server needs one';
   if (kind === 'notes' && provider && provider === $('#ai-t-provider').value) return 'Same as transcription';
   return 'Paste API key';
 }
@@ -308,7 +311,14 @@ function keyHint(kind, provider) {
 function syncAiForm() {
   const t = $('#ai-t-provider').value;
   const n = $('#ai-n-provider').value;
-  for (const el of ['#ai-t-model', '#ai-t-key', '#ai-t-language']) $(el).disabled = !t;
+  for (const el of ['#ai-t-model', '#ai-t-key', '#ai-t-language', '#ai-t-url']) $(el).disabled = !t;
+  // A self-hosted server picks its own model; it needs an address instead, and a key only if it checks one.
+  const selfHosted = t === 'whisper';
+  $('#ai-t-model-field').hidden = selfHosted;
+  $('#ai-t-url-field').hidden = !selfHosted;
+  $('#ai-t-url').required = selfHosted;
+  const savedUrl = savedAi.transcribe?.provider === 'whisper' && savedAi.transcribe.hasPassword;
+  $('#ai-t-url').title = savedUrl ? 'The saved password is kept unless you type a new one.' : '';
   for (const el of ['#ai-n-model', '#ai-n-key']) $(el).disabled = !n;
   // Blank means the default, shown as the placeholder; the title explains it.
   $('#ai-t-model').placeholder = t ? DEFAULT_MODELS.transcribe[t] : '';
@@ -340,6 +350,7 @@ $('#ai-form').addEventListener('submit', async (event) => {
     const key = $(`#${prefix}-key`).value.trim();
     if (key) out.apiKey = key;
     if (kind === 'transcribe') out.language = $('#ai-t-language').value.trim();
+    if (value === 'whisper') out.baseUrl = $('#ai-t-url').value.trim();
     return out;
   };
   setAiStatus('Saving…');

@@ -4,12 +4,15 @@
 // Each participant's own audio is transcribed separately, so every line already knows its
 // speaker; the lines are then merged in time order. Audio is cut into chunks by stream copy
 // (no decoding), so the CPU cost here is negligible: the work is waiting on the provider.
+// The exception is a self-hosted Whisper server, which needs 16 kHz WAV: that is decoded at
+// low priority, still far cheaper than the transcription it feeds.
 // Like the compose queue, pending work is found from the manifests on disk.
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
   CHUNK_SECONDS,
+  needsWav,
   transcribe,
   writeNotes,
   type NotesProvider,
@@ -88,8 +91,9 @@ async function pendingDirs(root: string): Promise<string[]> {
   return out.sort((a, b) => a.endedAt - b.endedAt).map((d) => d.dir);
 }
 
-/** Cuts one person file's audio into chunks of at most CHUNK_SECONDS, by stream copy. */
-async function audioChunks(ffmpegPath: string, file: string, outDir: string, prefix: string) {
+/** Cuts one person file's audio into chunks of at most CHUNK_SECONDS, by stream copy or as WAV. */
+async function audioChunks(ffmpegPath: string, file: string, outDir: string, prefix: string, wav: boolean) {
+  const ext = wav ? 'wav' : 'ogg';
   await spawnFfmpeg(
     ffmpegPath,
     [
@@ -102,15 +106,14 @@ async function audioChunks(ffmpegPath: string, file: string, outDir: string, pre
       '-map',
       '0:a:0',
       '-vn',
-      '-c:a',
-      'copy',
+      ...(wav ? ['-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le'] : ['-c:a', 'copy']),
       '-f',
       'segment',
       '-segment_time',
       String(CHUNK_SECONDS),
       '-reset_timestamps',
       '1',
-      path.join(outDir, `${prefix}-%03d.ogg`),
+      path.join(outDir, `${prefix}-%03d.${ext}`),
     ],
     10,
   ).done;
@@ -137,13 +140,14 @@ async function runTranscript(dir: string, manifest: Manifest, opts: TranscribeQu
     const people = manifest.files.filter((f) => f.kind === 'person' && f.hasAudio);
     for (const [index, person] of people.entries()) {
       const speaker = manifest.participants[person.participantId]?.name || person.name.replace(/\.webm$/, '');
-      const chunks = await audioChunks(opts.ffmpegPath, path.join(dir, person.name), tmp, `p${index}`);
+      const wav = needsWav(cfg.provider);
+      const chunks = await audioChunks(opts.ffmpegPath, path.join(dir, person.name), tmp, `p${index}`, wav);
       for (const chunk of chunks) {
         if (chunk.durationSec < 0.3) continue;
         const segments = await transcribe(cfg, {
           data: await readFile(chunk.file),
           name: path.basename(chunk.file),
-          mime: 'audio/ogg',
+          mime: wav ? 'audio/wav' : 'audio/ogg',
           durationSec: chunk.durationSec,
         });
         const base = (person.offsetMs ?? 0) / 1000 + chunk.offsetSec;

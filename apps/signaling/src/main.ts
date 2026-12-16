@@ -22,6 +22,8 @@ import {
   transcribe,
   writeNotes,
   NOTES_PROVIDERS,
+  KEYLESS_PROVIDERS,
+  needsWav,
   TRANSCRIBE_PROVIDERS,
   type ComposeQueue,
   type TranscribeQueue,
@@ -34,13 +36,22 @@ import { SettingsStore, type SettingsPatch } from './settings.ts';
 import { WorkerPool } from './workers.ts';
 
 const config = loadConfig();
-function envProvider<T extends { provider: string; apiKey: string }>(name: string, p: T | null, allowed: readonly string[]) {
+function envProvider<T extends { provider: string; apiKey: string; baseUrl?: string }>(
+  name: string,
+  p: T | null,
+  allowed: readonly string[],
+) {
   if (!p) return null;
   if (!allowed.includes(p.provider)) {
     console.warn(`[signaling] ignoring ${name}_PROVIDER="${p.provider}"; use one of ${allowed.join(', ')}`);
     return null;
   }
-  if (!p.apiKey) {
+  if (KEYLESS_PROVIDERS.includes(p.provider)) {
+    if (!p.baseUrl) {
+      console.warn(`[signaling] ignoring ${name}_PROVIDER: ${name}_BASE_URL is not set`);
+      return null;
+    }
+  } else if (!p.apiKey) {
     console.warn(`[signaling] ignoring ${name}_PROVIDER: ${name}_API_KEY is not set`);
     return null;
   }
@@ -74,13 +85,16 @@ async function testAi(kind: 'transcribe' | 'notes'): Promise<string> {
   // Two seconds of tone, generated locally: enough to prove the key, model, and upload work.
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mirror-ai-test-'));
   try {
-    const file = path.join(dir, 'test.ogg');
+    const wav = needsWav(ai.transcribe.provider);
+    const name = wav ? 'test.wav' : 'test.ogg';
+    const file = path.join(dir, name);
+    const codec = wav ? ['-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le'] : ['-c:a', 'libopus'];
     await new Promise<void>((resolve, reject) => {
-      const p = spawn(config.egress.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:a', 'libopus', '-y', file]);
+      const p = spawn(config.egress.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', ...codec, '-y', file]);
       p.on('error', reject);
       p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code}`))));
     });
-    await transcribe(ai.transcribe, { data: await readFile(file), name: 'test.ogg', mime: 'audio/ogg', durationSec: 2 });
+    await transcribe(ai.transcribe, { data: await readFile(file), name, mime: wav ? 'audio/wav' : 'audio/ogg', durationSec: 2 });
     return `${ai.transcribe.provider}/${ai.transcribe.model} accepted the audio`;
   } finally {
     await rm(dir, { recursive: true, force: true });

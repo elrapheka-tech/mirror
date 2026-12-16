@@ -340,11 +340,16 @@
                         <option value="xai">xAI Grok</option>
                         <option value="mistral">Mistral</option>
                         <option value="minimax">MiniMax</option>
+                        <option value="whisper">Self-hosted Whisper</option>
                       </select>
                     </label>
-                    <label class="field">
+                    <label class="field" id="ai-t-model-field">
                       <span class="field-label">Model</span>
                       <input id="ai-t-model" class="input" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <label class="field" id="ai-t-url-field" hidden>
+                      <span class="field-label">Server address</span>
+                      <input id="ai-t-url" class="input" type="url" placeholder="https://whisper.example.com" autocomplete="off" spellcheck="false" />
                     </label>
                     <label class="field">
                       <span class="field-label">API key</span>

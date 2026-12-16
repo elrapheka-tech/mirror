@@ -2,11 +2,12 @@
 // AI providers for recordings: speech-to-text, and meeting notes written from the transcript.
 //
 // Transcription goes to providers with an audio API: OpenAI, Gemini, Grok (xAI), Mistral, and
-// MiniMax. The Claude API has no audio input, so Anthropic is offered for notes only. Each
-// adapter returns timed segments; callers add the offset of the chunk within the recording.
+// MiniMax, or a self-hosted whisper.cpp server. The Claude API has no audio input, so Anthropic
+// is offered for notes only. Each adapter returns timed segments; callers add the offset of the
+// chunk within the recording.
 import Anthropic from '@anthropic-ai/sdk';
 
-export const TRANSCRIBE_PROVIDERS = ['openai', 'gemini', 'xai', 'mistral', 'minimax'] as const;
+export const TRANSCRIBE_PROVIDERS = ['openai', 'gemini', 'xai', 'mistral', 'minimax', 'whisper'] as const;
 export const NOTES_PROVIDERS = ['openai', 'gemini', 'xai', 'mistral', 'minimax', 'anthropic'] as const;
 export type TranscribeProvider = (typeof TRANSCRIBE_PROVIDERS)[number];
 export type NotesProvider = (typeof NOTES_PROVIDERS)[number];
@@ -19,6 +20,8 @@ export const DEFAULT_TRANSCRIBE_MODELS: Record<TranscribeProvider, string> = {
   xai: 'grok-voice-transcribe-2.0',
   mistral: 'voxtral-mini-transcribe-3',
   minimax: 'asr-1.0',
+  // whisper.cpp serves whichever model it was started with; this is only a label.
+  whisper: 'whisper.cpp',
 };
 export const DEFAULT_NOTES_MODELS: Record<NotesProvider, string> = {
   openai: 'gpt-5-mini',
@@ -38,7 +41,37 @@ export interface ProviderConfig<P extends string> {
   apiKey: string;
   /** Optional ISO 639-1 hint, e.g. "en". */
   language?: string;
+  /** Server address, for self-hosted providers. May carry user:password for basic auth. */
+  baseUrl?: string;
 }
+
+/** Self-hosted providers that need no key. */
+export const KEYLESS_PROVIDERS: readonly string[] = ['whisper'];
+
+/**
+ * whisper.cpp only reads 16 kHz WAV unless its server runs with --convert, so audio for it is
+ * decoded first. Decoding Opus is cheap next to the transcription itself.
+ */
+export function needsWav(provider: TranscribeProvider): boolean {
+  return provider === 'whisper';
+}
+
+/** Splits user:password out of a URL, since fetch refuses URLs that carry credentials. */
+export function serverUrl(baseUrl: string, pathname: string): { url: string; headers: Record<string, string> } {
+  const u = new URL(baseUrl);
+  const headers: Record<string, string> = {};
+  if (u.username || u.password) {
+    const pair = `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`;
+    headers.authorization = `Basic ${Buffer.from(pair).toString('base64')}`;
+    u.username = '';
+    u.password = '';
+  }
+  u.pathname = u.pathname.replace(/\/+$/, '') + pathname;
+  return { url: u.toString(), headers };
+}
+
+/** Whisper's stand-ins for silence and noise, which are not speech. */
+const NON_SPEECH = /^[\s.]*(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*)?[\s.]*$/;
 
 export interface Segment {
   /** Seconds from the start of the audio sent. */
@@ -179,6 +212,36 @@ export async function transcribe(cfg: ProviderConfig<TranscribeProvider>, audio:
       const body = (await res.json()) as { text?: string; segments?: Segment[] };
       if (body.segments?.length) return body.segments.map((s) => ({ start: s.start, end: s.end, text: s.text.trim() }));
       return whole(body.text ?? '', audio);
+    }
+    case 'whisper': {
+      if (!cfg.baseUrl) throw new Error('the Whisper server address is not set');
+      const target = serverUrl(cfg.baseUrl, '/inference');
+      // whisper.cpp has no auth of its own; a key, when set, is for the gateway in front of it.
+      const headers = cfg.apiKey ? { ...target.headers, ...auth } : target.headers;
+      const res = await request(
+        target.url,
+        {
+          method: 'POST',
+          headers,
+          body: form(
+            { response_format: 'verbose_json', temperature: '0.0', language: cfg.language, no_speech_thold: '0.6' },
+            audio,
+          ),
+        },
+        'Whisper server',
+      );
+      const body = (await res.json()) as {
+        text?: string;
+        error?: string;
+        segments?: (Segment & { no_speech_prob?: number })[];
+      };
+      if (body.error) throw new Error(`Whisper server: ${body.error}`);
+      const segments = (body.segments ?? [])
+        .filter((s) => (s.no_speech_prob ?? 0) < 0.6)
+        .map((s) => ({ start: s.start, end: s.end, text: s.text.replace(/\s+/g, ' ').trim() }))
+        .filter((s) => !NON_SPEECH.test(s.text));
+      if (body.segments) return segments;
+      return NON_SPEECH.test(body.text ?? '') ? [] : whole(body.text ?? '', audio);
     }
     case 'gemini': {
       // Gemini has no transcription endpoint: the model listens to the audio and returns JSON.

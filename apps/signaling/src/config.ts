@@ -36,7 +36,7 @@ export interface SignalingConfig {
   recordingEnabled: boolean;
   /** Starting AI settings from the environment. Admin changes in Settings are saved over them. */
   aiDefaults: {
-    transcribe: { provider: string; model: string; apiKey: string; language: string } | null;
+    transcribe: { provider: string; model: string; apiKey: string; language: string; baseUrl: string } | null;
     notes: { provider: string; model: string; apiKey: string; language: string } | null;
   };
   egress: EgressConfig;
@@ -136,6 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
             model: str(env, 'TRANSCRIBE_MODEL', ''),
             apiKey: str(env, 'TRANSCRIBE_API_KEY', ''),
             language: str(env, 'TRANSCRIBE_LANGUAGE', ''),
+            baseUrl: str(env, 'TRANSCRIBE_BASE_URL', ''),
           }
         : null,
       notes: env.NOTES_PROVIDER

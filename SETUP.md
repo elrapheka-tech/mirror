@@ -121,8 +121,9 @@ When on, every recording is transcribed after it stops. Each participant's audio
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TRANSCRIBE_PROVIDER` | empty (off) | `openai`, `gemini`, `xai`, `mistral`, or `minimax`. Anthropic has no audio input, so it can write notes but not transcribe |
-| `TRANSCRIBE_API_KEY` | empty | Key for the transcription provider |
+| `TRANSCRIBE_PROVIDER` | empty (off) | `openai`, `gemini`, `xai`, `mistral`, `minimax`, or `whisper` (a self-hosted [whisper.cpp server](https://github.com/ggml-org/whisper.cpp/tree/master/examples/server)). Anthropic has no audio input, so it can write notes but not transcribe |
+| `TRANSCRIBE_API_KEY` | empty | Key for the transcription provider. For `whisper`, only if your server checks one; it is sent as `Authorization: Bearer <key>` |
+| `TRANSCRIBE_BASE_URL` | empty | `whisper` only: the server address. Put `user:password@` in it for a proxy with basic auth. whisper.cpp has no login of its own, so keep it off the public internet or behind one |
 | `TRANSCRIBE_MODEL` | provider default | `whisper-1`, `gemini-flash-latest`, `grok-voice-transcribe-2.0`, `voxtral-mini-transcribe-3`, `asr-1.0`. OpenAI models other than `whisper-1` return no timestamps, so their lines are timed per 8-minute chunk |
 | `TRANSCRIBE_LANGUAGE` | empty (auto) | Two-letter language hint, such as `en` |
 | `NOTES_PROVIDER` | empty (off) | Any transcription provider, or `anthropic` |
