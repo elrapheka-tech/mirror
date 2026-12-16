@@ -1,14 +1,16 @@
 # Mirror
 
-Self-hosted video rooms. A Node.js process handles tokens, rooms, and the browser, and a C process per CPU core forwards the media. Calls are recorded on local disk and can be uploaded to S3-compatible storage later.
+Self-hosted video rooms. A Node.js process handles tokens, rooms, and the browser, and a C process per CPU core forwards the media. Calls are not recorded unless a participant starts recording. Recordings are written to local disk and can be uploaded to S3-compatible storage later.
 
 Mirror is an SFU: each person sends one audio and one video track, and the server forwards a selection of other people back. A room page shows at most 10 video tiles. Tiles follow who is talking, and audio is forwarded only for people who are speaking.
 
 ## What you get
 
-- Browser client at `/`, with mute, camera, pin, and paging.
-- Admin switch at `/admin` to turn recording of new rooms on or off. The choice is saved in `data/settings.json`.
-- One recording of the room when it ends: everyone's audio mixed, and every camera in one 16:9 grid (MP4 for VP9, WebM for VP8), plus `manifest.json`.
+- Browser client at `/`: a lobby with camera preview, mic level, and camera, microphone, and speaker pickers; in the call, mute, camera, raise hand, reactions, pin, paging, grid or speaker view, in-call chat, a connection quality indicator, and keyboard shortcuts (press `?` in a call).
+- Light and dark themes that follow the operating system, with a manual toggle. The call view is always dark.
+- Recording is off when a meeting starts. Any participant can start or stop it from the call, and everyone sees a Recording badge and a notice while it runs.
+- Admin switch at `/admin` to allow or block recording on this server. The choice is saved in `data/settings.json`.
+- One recording per session, finalized when someone stops recording or the room ends: everyone's audio mixed, and every camera in one 16:9 grid (MP4 for VP9, WebM for VP8), plus `manifest.json`.
 - VP9 preferred, VP8 if the room's first participant cannot send VP9.
 - A single tile keeps the full frame rate. Grid video is capped around 15 fps by dropping the top temporal layer, and under loss it drops further.
 
@@ -42,7 +44,7 @@ Open `http://127.0.0.1:7880`. `ANNOUNCED_IP` must be an address the browser can 
 - There is no simulcast. Each publisher sends one encoded video stream.
 - A room lives on a single media worker. Workers do not share a room.
 - Recording produces one file for the room, not one file per participant. The picture is a 16:9 grid of every camera, in join order. The live page still shows at most 10 tiles and follows who is talking; the file keeps every camera. Audio in the file is everyone mixed.
-- Recording on or off applies to rooms created after the change. A room already recording keeps recording until it ends.
+- Each start-to-stop session is its own recording folder. Blocking recording in `/admin` does not stop a recording already running.
 
 ## License
 

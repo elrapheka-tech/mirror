@@ -5,18 +5,26 @@ export interface ParticipantInfo {
   id: string;
   name: string;
   cameraOn: boolean;
+  micOn: boolean;
   handRaised: boolean;
 }
 
 /** Reactions the server will relay. Anything else is ignored. */
 export const REACTIONS = ['👍', '👏', '❤️', '😂', '🎉', '👀'] as const;
 
+/** Longest chat message the server will relay, in characters. */
+export const CHAT_MAX_CHARS = 2000;
+
 export type ClientMessage =
   | { type: 'join'; token: string; sdp: string }
   | { type: 'prefs'; pins: string[]; page: number; hidden: boolean }
   | { type: 'camera'; on: boolean }
+  | { type: 'mic'; on: boolean }
   | { type: 'hand'; raised: boolean }
   | { type: 'react'; emoji: string }
+  | { type: 'chat'; text: string }
+  /** Ask the server to start or stop recording the room. Any participant may ask. */
+  | { type: 'record'; on: boolean }
   | { type: 'leave' };
 
 export type ErrorCode =
@@ -25,6 +33,7 @@ export type ErrorCode =
   | 'server_full'
   | 'codec_unsupported'
   | 'worker_unavailable'
+  | 'recording_unavailable'
   | 'internal';
 
 export type ServerMessage =
@@ -37,13 +46,19 @@ export type ServerMessage =
       slotMids: { video: string[]; audio: string[] };
       participants: ParticipantInfo[];
       recording: boolean;
-      recordingUnavailableReason?: string;
+      /** False when an admin has turned recording off for this server. */
+      recordingAllowed: boolean;
     }
   | { type: 'participantJoined'; participant: ParticipantInfo }
   | { type: 'participantLeft'; id: string }
   | { type: 'slots'; video: (string | null)[]; audio: (string | null)[] }
   | { type: 'speakers'; ids: string[] }
   | { type: 'camera'; id: string; on: boolean }
+  | { type: 'mic'; id: string; on: boolean }
   | { type: 'hand'; id: string; raised: boolean }
   | { type: 'react'; id: string; emoji: string }
+  /** Sent to everyone in the room, the sender included. `at` is the server's clock in ms. */
+  | { type: 'chat'; id: string; name: string; text: string; at: number }
+  /** Recording started or stopped by participant `id`, whose display name is `by`. */
+  | { type: 'recording'; on: boolean; id: string; by: string }
   | { type: 'error'; code: ErrorCode; message: string };

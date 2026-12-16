@@ -94,6 +94,13 @@ try {
   }
   console.log('all peers connected (ICE + DTLS + SRTP)');
 
+  // Rooms are not recorded until a participant starts it.
+  await pages[0]!.click('#toggle-record');
+  for (const [i, page] of pages.entries()) {
+    await waitFor(`peer ${i} to see the recording badge`, () => page.isVisible('#recording'));
+  }
+  console.log('recording started by peer 0');
+
   const expectedTiles = Math.min(PEERS - 1, 10);
   for (const [i, page] of pages.entries()) {
     await waitFor(

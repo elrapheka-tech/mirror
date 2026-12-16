@@ -4,14 +4,16 @@
 
 const AUDIO_SLOTS = 5;
 const VIDEO_SLOTS = 10;
-const MEDIA_CONSTRAINTS = {
-  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  video: {
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
-    frameRate: { ideal: 30, max: 30 },
-  },
+const AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const VIDEO_CONSTRAINTS = {
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: 30, max: 30 },
 };
+const DEVICE_KEYS = { audioinput: 'mirrorMic', videoinput: 'mirrorCam', audiooutput: 'mirrorSpeaker' };
+const DEVICE_NAMES = { audioinput: 'Microphone', videoinput: 'Camera', audiooutput: 'Speaker' };
+const LAYOUT_KEY = 'mirrorLayout';
+const canPickSpeaker = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -26,36 +28,72 @@ function icon(name, size = '') {
 }
 
 /** aria-pressed="true" means the thing the button controls is off (muted, hidden). */
-function setToggle(button, pressed, label) {
+function setToggle(button, pressed, label, shortcut = '') {
   if (!button) return;
   button.setAttribute('aria-pressed', String(pressed));
   button.setAttribute('aria-label', label);
-  button.title = label;
+  button.title = shortcut ? `${label} (${shortcut})` : label;
 }
+
+function readStore(key) {
+  try {
+    return localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStore(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode */
+  }
+}
+
 const form = $('#join-form');
 const grid = $('#grid');
 const people = $('#people');
 
+function freshCallState() {
+  return {
+    ws: null,
+    pc: null,
+    participantId: null,
+    roomId: null,
+    names: new Map(),
+    speakers: new Set(),
+    lastSpeaker: null,
+    pins: [],
+    page: 0,
+    videoSlots: Array(VIDEO_SLOTS).fill(null),
+    audioSlots: Array(AUDIO_SLOTS).fill(null),
+    videoTransceivers: [],
+    audioTransceivers: [],
+    audioSender: null,
+    videoSender: null,
+    qualityKey: '',
+    /** id -> { cameraOn, micOn, handRaised } */
+    presence: new Map(),
+    reactions: new Map(),
+    lastMessage: null,
+    recording: false,
+    recordPending: false,
+    unread: 0,
+    joinedAt: 0,
+    clockTimer: 0,
+    statsTimer: 0,
+    lossSample: null,
+  };
+}
+
 const state = {
-  ws: null,
-  pc: null,
   localStream: null,
-  participantId: null,
-  roomId: null,
-  names: new Map(),
-  speakers: new Set(),
-  pins: [],
-  page: 0,
-  videoSlots: Array(VIDEO_SLOTS).fill(null),
-  audioSlots: Array(AUDIO_SLOTS).fill(null),
   tiles: [],
-  videoTransceivers: [],
-  audioTransceivers: [],
-  videoSender: null,
-  qualityKey: '',
-  /** id -> { cameraOn, handRaised } */
-  presence: new Map(),
-  reactions: new Map(),
+  layout: readStore(LAYOUT_KEY) === 'speaker' ? 'speaker' : 'grid',
+  panel: 'people',
+  sideOpen: false,
+  ...freshCallState(),
 };
 
 function displayName(id) {
@@ -73,11 +111,15 @@ function initials(name) {
 function avatarColor(id) {
   let hash = 0;
   for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return `hsl(${hash % 360} 48% 44%)`;
+  return `hsl(${hash % 360} 32% 42%)`;
 }
 
 function presenceOf(id) {
-  return state.presence.get(id) ?? { cameraOn: true, handRaised: false };
+  return state.presence.get(id) ?? { cameraOn: true, micOn: true, handRaised: false };
+}
+
+function setPresence(id, patch) {
+  state.presence.set(id, { ...presenceOf(id), ...patch });
 }
 
 function hasPicture(video) {
@@ -153,6 +195,181 @@ function preferCodecs(transceiver) {
   }
 }
 
+// ---------- devices ----------
+
+/** The saved device is a preference, not a requirement: a missing device falls back to the default. */
+async function openMedia() {
+  const mic = readStore(DEVICE_KEYS.audioinput);
+  const cam = readStore(DEVICE_KEYS.videoinput);
+  return navigator.mediaDevices.getUserMedia({
+    audio: { ...AUDIO_CONSTRAINTS, ...(mic ? { deviceId: { ideal: mic } } : {}) },
+    video: { ...VIDEO_CONSTRAINTS, ...(cam ? { deviceId: { ideal: cam } } : {}) },
+  });
+}
+
+function currentDevice(kind) {
+  if (kind === 'audiooutput') return readStore(DEVICE_KEYS.audiooutput) || 'default';
+  const tracks =
+    kind === 'audioinput' ? state.localStream?.getAudioTracks() : state.localStream?.getVideoTracks();
+  return tracks?.[0]?.getSettings().deviceId ?? readStore(DEVICE_KEYS[kind]);
+}
+
+async function refreshDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  let devices = [];
+  try {
+    devices = await navigator.mediaDevices.enumerateDevices();
+  } catch {
+    return;
+  }
+  for (const select of document.querySelectorAll('.device-select')) {
+    const kind = select.dataset.kind;
+    const holder = select.closest('.device, .field');
+    if (kind === 'audiooutput' && holder) holder.hidden = !canPickSpeaker;
+    const list = devices.filter((d) => d.kind === kind && d.deviceId);
+    select.textContent = '';
+    if (!list.length) {
+      select.append(new Option(kind === 'audiooutput' ? 'System default' : `No ${DEVICE_NAMES[kind].toLowerCase()} found`, ''));
+      select.disabled = true;
+      continue;
+    }
+    select.disabled = false;
+    list.forEach((d, i) => select.append(new Option(d.label || `${DEVICE_NAMES[kind]} ${i + 1}`, d.deviceId)));
+    const current = currentDevice(kind);
+    select.value = list.some((d) => d.deviceId === current) ? current : list[0].deviceId;
+    select.title = select.selectedOptions[0]?.textContent ?? '';
+  }
+}
+
+async function chooseDevice(kind, deviceId) {
+  writeStore(DEVICE_KEYS[kind], deviceId);
+  if (kind === 'audiooutput') {
+    for (const audio of $('#audio-sink').children) audio.setSinkId?.(deviceId).catch(() => {});
+    await refreshDevices();
+    return;
+  }
+  const stream = state.localStream;
+  if (!stream) {
+    await startPreview();
+    return;
+  }
+  const isAudio = kind === 'audioinput';
+  const old = isAudio ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
+  if (old?.getSettings().deviceId === deviceId) return;
+  const previousId = old?.getSettings().deviceId;
+  const open = (id, strict) =>
+    navigator.mediaDevices
+      .getUserMedia(
+        isAudio
+          ? { audio: { ...AUDIO_CONSTRAINTS, deviceId: strict ? { exact: id } : { ideal: id } } }
+          : { video: { ...VIDEO_CONSTRAINTS, deviceId: strict ? { exact: id } : { ideal: id } } },
+      )
+      .then((s) => s.getTracks()[0]);
+  let fresh;
+  // Some cameras cannot be opened twice, so release the old one first.
+  if (!isAudio) old?.stop();
+  try {
+    fresh = await open(deviceId, true);
+  } catch (err) {
+    toast(mediaErrorText(err));
+    writeStore(DEVICE_KEYS[kind], previousId ?? '');
+    if (isAudio || !previousId) {
+      await refreshDevices();
+      return;
+    }
+    try {
+      fresh = await open(previousId, false);
+    } catch {
+      await refreshDevices();
+      return;
+    }
+  }
+  fresh.enabled = old?.enabled ?? true;
+  if (!isAudio) fresh.contentHint = 'detail';
+  const sender = isAudio ? state.audioSender : state.videoSender;
+  try {
+    await sender?.replaceTrack(fresh);
+  } catch (err) {
+    console.warn('replaceTrack', err);
+  }
+  if (old) {
+    old.stop();
+    stream.removeTrack(old);
+  }
+  stream.addTrack(fresh);
+  if (isAudio) {
+    startMeter(stream);
+  } else {
+    state.qualityKey = '';
+    void applyVideoQuality();
+    const target = state.participantId ? $('#self') : $('#preview');
+    target.srcObject = stream;
+    watchPicture(target);
+    fresh.addEventListener('mute', renderPreview);
+    fresh.addEventListener('unmute', renderPreview);
+    target.play().catch(() => {});
+  }
+  renderPreview();
+  renderTiles();
+  await refreshDevices();
+}
+
+// ---------- mic level ----------
+
+const meter = { ctx: null, source: null, raf: 0, track: null, shown: -1 };
+
+function startMeter(stream) {
+  const track = stream?.getAudioTracks()[0];
+  if (!track || meter.track === track) return;
+  stopMeter();
+  const AudioCtx = window.AudioContext ?? window.webkitAudioContext;
+  if (!AudioCtx) return;
+  try {
+    meter.ctx ??= new AudioCtx();
+    const source = meter.ctx.createMediaStreamSource(new MediaStream([track]));
+    const analyser = meter.ctx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    meter.source = source;
+    meter.track = track;
+    const buf = new Float32Array(analyser.fftSize);
+    const targets = document.querySelectorAll('.mic-control, .meter');
+    let level = 0;
+    const tick = () => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      const target = track.enabled ? Math.min(1, Math.sqrt(sum / buf.length) * 7) : 0;
+      level = target > level ? target : level * 0.82 + target * 0.18;
+      const shown = Math.round(level * 50) / 50;
+      if (shown !== meter.shown) {
+        meter.shown = shown;
+        for (const el of targets) el.style.setProperty('--level', String(shown));
+      }
+      meter.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (err) {
+    console.warn('level meter', err);
+  }
+}
+
+function stopMeter() {
+  cancelAnimationFrame(meter.raf);
+  meter.source?.disconnect();
+  meter.source = null;
+  meter.track = null;
+  meter.shown = -1;
+  for (const el of document.querySelectorAll('.mic-control, .meter')) el.style.setProperty('--level', '0');
+}
+
+// Browsers start audio contexts suspended until the page gets a gesture.
+for (const type of ['pointerdown', 'keydown']) {
+  document.addEventListener(type, () => void meter.ctx?.resume(), { passive: true });
+}
+
+// ---------- tiles ----------
+
 function buildTiles() {
   grid.textContent = '';
   state.tiles = [];
@@ -177,9 +394,14 @@ function buildTiles() {
     reaction.hidden = true;
     const label = document.createElement('span');
     label.className = 'label';
+    const muted = icon('mic-off', 'xs');
+    muted.classList.add('mic-off-mark');
+    const name = document.createElement('span');
+    name.className = 'name';
+    label.append(muted, name);
     tile.append(video, avatar, hand, reaction, label);
     grid.append(tile);
-    state.tiles.push({ tile, video, avatar, hand, reaction, label });
+    state.tiles.push({ tile, video, avatar, hand, reaction, muted, name });
   }
   const empty = document.createElement('div');
   empty.className = 'empty';
@@ -194,24 +416,33 @@ function buildTiles() {
   const copy = document.createElement('button');
   copy.type = 'button';
   copy.className = 'btn btn-primary';
-  copy.append(icon('link', 'sm'), 'Copy Invite Link');
+  copy.append(icon('link', 'sm'), 'Copy invite link');
   copy.onclick = () => void copyInvite();
   empty.append(badge, title, text, copy);
   grid.append(empty);
 }
 
+function featuredId(visible) {
+  const pinned = state.pins.find((id) => visible.includes(id));
+  if (pinned) return pinned;
+  if (state.lastSpeaker && visible.includes(state.lastSpeaker)) return state.lastSpeaker;
+  return visible[0] ?? null;
+}
+
 function renderTiles() {
-  let shown = 0;
+  const visible = state.videoSlots.filter(Boolean);
+  const featured = state.layout === 'speaker' ? featuredId(visible) : null;
   state.videoSlots.forEach((id, i) => {
     const t = state.tiles[i];
     if (!t) return;
     t.tile.hidden = !id;
     if (!id) return;
-    shown++;
     const name = displayName(id);
     const presence = presenceOf(id);
-    t.label.textContent = name;
+    t.name.textContent = name;
+    t.muted.style.display = presence.micOn ? 'none' : '';
     t.tile.classList.toggle('speaking', state.speakers.has(id));
+    t.tile.classList.toggle('featured', id === featured);
     const live = showingVideo(id, t.video);
     t.tile.classList.toggle('camera-off', !live);
     paintAvatar(t.avatar, id, !live);
@@ -221,6 +452,7 @@ function renderTiles() {
     t.reaction.textContent = reaction ?? '';
     const status = [
       live ? `Video of ${name}` : `${name}, camera off`,
+      presence.micOn ? '' : 'muted',
       presence.handRaised ? 'hand raised' : '',
     ]
       .filter(Boolean)
@@ -229,9 +461,33 @@ function renderTiles() {
     if (live) t.video.play().catch(() => {});
   });
   const empty = $('#empty');
-  if (empty) empty.hidden = shown > 0;
+  if (empty) empty.hidden = visible.length > 0;
+  layoutGrid();
   renderSelf();
 }
+
+/** Pick the column count that gives the largest 16:9 tiles for the space available. */
+function layoutGrid() {
+  const count = state.tiles.filter((t) => !t.tile.hidden).length;
+  grid.classList.toggle('solo', count <= 1);
+  if (state.layout === 'speaker' || count === 0) {
+    grid.style.removeProperty('--cols');
+    grid.style.removeProperty('--tile-w');
+    return;
+  }
+  const gap = 8;
+  const w = grid.clientWidth;
+  const h = grid.clientHeight;
+  let best = { cols: 1, width: 0 };
+  for (let cols = 1; cols <= count; cols++) {
+    const rows = Math.ceil(count / cols);
+    const width = Math.min((w - gap * (cols - 1)) / cols, ((h - gap * (rows - 1)) / rows) * (16 / 9));
+    if (width > best.width) best = { cols, width };
+  }
+  grid.style.setProperty('--cols', String(best.cols));
+  grid.style.setProperty('--tile-w', `${Math.max(0, Math.floor(best.width))}px`);
+}
+new ResizeObserver(() => layoutGrid()).observe(grid);
 
 function renderSelf() {
   const id = state.participantId;
@@ -242,8 +498,8 @@ function renderSelf() {
   const live = showingVideo(id, video);
   wrap.classList.toggle('camera-off', !live);
   paintAvatar($('#self-avatar'), id, !live);
-  const hand = $('#self-hand');
-  hand.hidden = !presence.handRaised;
+  $('#self-hand').hidden = !presence.handRaised;
+  $('#self-muted').hidden = presence.micOn;
   const reaction = state.reactions.get(id);
   const bubble = $('#self-reaction');
   bubble.hidden = !reaction;
@@ -251,50 +507,78 @@ function renderSelf() {
   video.setAttribute('aria-label', live ? 'Your camera' : 'Your camera is off');
 }
 
+function setLayout(layout) {
+  state.layout = layout;
+  writeStore(LAYOUT_KEY, layout);
+  $('#call').classList.toggle('layout-speaker', layout === 'speaker');
+  const label = layout === 'speaker' ? 'Switch to grid view' : 'Switch to speaker view';
+  const button = $('#toggle-layout');
+  button.setAttribute('aria-label', label);
+  button.title = `${label} (L)`;
+  renderTiles();
+}
+
+// ---------- people ----------
+
+function mark(iconName, label) {
+  const el = document.createElement('span');
+  el.className = iconName;
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', label);
+  el.title = label;
+  el.append(icon(iconName, 'sm'));
+  return el;
+}
+
+function presenceMarks(id) {
+  const marks = document.createElement('span');
+  marks.className = 'marks';
+  const presence = presenceOf(id);
+  if (presence.handRaised) marks.append(mark('hand', 'Hand raised'));
+  if (!presence.micOn) marks.append(mark('mic-off', 'Muted'));
+  if (!presence.cameraOn) marks.append(mark('video-off', 'Camera off'));
+  return marks;
+}
+
 function renderPeople() {
   people.textContent = '';
   const ids = [...state.names.keys()]
     .filter((id) => id !== state.participantId)
-    .sort((a, b) => Number(presenceOf(b).handRaised) - Number(presenceOf(a).handRaised));
+    .sort(
+      (a, b) =>
+        Number(presenceOf(b).handRaised) - Number(presenceOf(a).handRaised) ||
+        displayName(a).localeCompare(displayName(b)),
+    );
   const total = String(ids.length + 1);
   $('#count').textContent = total;
   $('#count-badge').textContent = total;
   const me = document.createElement('li');
   const myName = document.createElement('span');
   myName.className = 'name';
-  myName.append(displayName(state.participantId), ' ', Object.assign(document.createElement('span'), {
-    className: 'you',
-    textContent: '(you)',
-  }));
-  const myMarks = document.createElement('span');
-  myMarks.className = 'marks';
-  if (presenceOf(state.participantId).handRaised) myMarks.append(mark('hand', 'Hand raised'));
-  if (!presenceOf(state.participantId).cameraOn) myMarks.append(mark('video-off', 'Camera off'));
-  me.append(personAvatar(state.participantId), myName, myMarks);
+  const you = document.createElement('span');
+  you.className = 'you';
+  you.textContent = '(you)';
+  myName.append(displayName(state.participantId), ' ', you);
+  me.append(personAvatar(state.participantId), myName, presenceMarks(state.participantId));
   people.append(me);
   for (const id of ids) {
     const li = document.createElement('li');
     li.classList.toggle('speaking', state.speakers.has(id));
-    li.append(personAvatar(id));
     const nameEl = document.createElement('span');
     nameEl.className = 'name';
     nameEl.textContent = displayName(id);
-    const marks = document.createElement('span');
-    marks.className = 'marks';
     const pin = document.createElement('button');
     pin.type = 'button';
     pin.className = 'icon-btn sm pin';
-    li.append(nameEl, marks, pin);
-    if (presenceOf(id).handRaised) marks.append(mark('hand', 'Hand raised'));
-    if (!presenceOf(id).cameraOn) marks.append(mark('video-off', 'Camera off'));
+    li.append(personAvatar(id), nameEl, presenceMarks(id), pin);
     const pinned = state.pins.includes(id);
-    const person = displayName(id);
     pin.append(icon(pinned ? 'pin-off' : 'pin', 'sm'));
-    setToggle(pin, pinned, `${pinned ? 'Unpin' : 'Pin'} ${person}`);
+    setToggle(pin, pinned, `${pinned ? 'Unpin' : 'Pin'} ${displayName(id)}`);
     pin.onclick = () => {
       state.pins = pinned ? state.pins.filter((p) => p !== id) : [...state.pins, id].slice(-VIDEO_SLOTS);
       sendPrefs();
       renderPeople();
+      renderTiles();
     };
     people.append(li);
   }
@@ -309,20 +593,9 @@ function renderPeople() {
   $('#next-page').disabled = state.page >= pages - 1;
 }
 
-function mark(iconName, label) {
-  const el = document.createElement('span');
-  el.className = iconName;
-  el.setAttribute('role', 'img');
-  el.setAttribute('aria-label', label);
-  el.title = label;
-  el.append(icon(iconName, 'sm'));
-  return el;
-}
-
 function showReaction(id, emoji) {
   state.reactions.set(id, emoji);
   renderTiles();
-  renderPeople();
   clearTimeout(showReaction.timers.get(id));
   const timer = setTimeout(() => {
     if (state.reactions.get(id) === emoji) state.reactions.delete(id);
@@ -331,6 +604,124 @@ function showReaction(id, emoji) {
   showReaction.timers.set(id, timer);
 }
 showReaction.timers = new Map();
+
+// ---------- side panel and chat ----------
+
+function setSideOpen(open, panel = state.panel, focus = false) {
+  state.sideOpen = open;
+  state.panel = panel;
+  $('#call').classList.toggle('side-open', open);
+  for (const [name, tab] of [
+    ['people', $('#tab-people')],
+    ['chat', $('#tab-chat')],
+  ]) {
+    const on = name === panel;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    $(`#panel-${name}`).hidden = !on;
+  }
+  const peopleOpen = open && panel === 'people';
+  const chatOpen = open && panel === 'chat';
+  setToggle($('#toggle-people'), peopleOpen, peopleOpen ? 'Hide people' : 'Show people', 'P');
+  setToggle($('#toggle-chat'), chatOpen, chatOpen ? 'Hide chat' : 'Show chat', 'C');
+  if (chatOpen) {
+    state.unread = 0;
+    renderUnread();
+    const list = $('#messages');
+    list.scrollTop = list.scrollHeight;
+    if (focus) $('#chat-input').focus();
+  }
+  requestAnimationFrame(layoutGrid);
+}
+
+function togglePanel(panel) {
+  if (state.sideOpen && state.panel === panel) setSideOpen(false);
+  else setSideOpen(true, panel, panel === 'chat');
+}
+
+function renderUnread() {
+  const badge = $('#unread-badge');
+  badge.hidden = state.unread === 0;
+  badge.textContent = state.unread > 9 ? '9+' : String(state.unread);
+  const label = state.unread ? `Show chat, ${state.unread} unread` : 'Show chat';
+  if (!(state.sideOpen && state.panel === 'chat')) setToggle($('#toggle-chat'), false, label, 'C');
+}
+
+const URL_PATTERN = /(https?:\/\/[^\s<>"]+)/g;
+
+function appendLinkified(el, text) {
+  for (const part of text.split(URL_PATTERN)) {
+    if (!part) continue;
+    if (/^https?:\/\//.test(part)) {
+      const a = document.createElement('a');
+      a.href = part;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = part;
+      el.append(a);
+    } else {
+      el.append(part);
+    }
+  }
+}
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function addMessage(msg) {
+  const list = $('#messages');
+  const mine = msg.id === state.participantId;
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+  const prev = state.lastMessage;
+  const cont = Boolean(prev && prev.id === msg.id && msg.at - prev.at < 60_000);
+  const li = document.createElement('li');
+  li.className = 'msg';
+  li.classList.toggle('cont', cont);
+  li.classList.toggle('mine', mine);
+  if (!cont) {
+    const head = document.createElement('div');
+    head.className = 'msg-head';
+    const name = document.createElement('span');
+    name.className = 'msg-name';
+    name.textContent = mine ? 'You' : msg.name;
+    const time = document.createElement('time');
+    time.className = 'msg-time';
+    time.dateTime = new Date(msg.at).toISOString();
+    time.textContent = timeFormat.format(msg.at);
+    head.append(name, time);
+    li.append(head);
+  }
+  const body = document.createElement('p');
+  body.className = 'msg-text';
+  appendLinkified(body, msg.text);
+  li.append(body);
+  list.append(li);
+  state.lastMessage = msg;
+  $('#chat-empty').hidden = true;
+  if (nearBottom || mine) list.scrollTop = list.scrollHeight;
+  if (!mine && !(state.sideOpen && state.panel === 'chat')) {
+    state.unread++;
+    renderUnread();
+    const preview = msg.text.length > 80 ? `${msg.text.slice(0, 80)}…` : msg.text;
+    toast(`${msg.name}: ${preview}`);
+  }
+}
+
+function sendChat() {
+  const input = $('#chat-input');
+  const text = input.value.trim();
+  if (!text || !state.participantId) return;
+  send({ type: 'chat', text });
+  input.value = '';
+  fitChatInput();
+}
+
+function fitChatInput() {
+  const input = $('#chat-input');
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight + 2, 140)}px`;
+}
+
+// ---------- signaling ----------
 
 function send(msg) {
   if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(msg));
@@ -386,7 +777,7 @@ async function join(event) {
   event.preventDefault();
   const data = new FormData(form);
   const room = String(data.get('room'));
-  const name = String(data.get('name'));
+  const name = String(data.get('name')).trim();
   const errorEl = $('#join-error');
   const joinButton = $('#join-button');
   errorEl.textContent = '';
@@ -397,10 +788,9 @@ async function join(event) {
       getToken(room, name, String(data.get('apiKey') ?? '')),
       fetch('/config').then((r) => r.json()),
     ]);
-    if (!streamIsLive(state.localStream)) {
-      state.localStream = await navigator.mediaDevices.getUserMedia(MEDIA_CONSTRAINTS);
-    }
+    if (!streamIsLive(state.localStream)) state.localStream = await openMedia();
     const camera = state.localStream.getVideoTracks()[0];
+    const mic = state.localStream.getAudioTracks()[0];
     if (camera) camera.contentHint = 'detail';
     $('#preview').srcObject = null;
     $('#self').srcObject = state.localStream;
@@ -408,22 +798,27 @@ async function join(event) {
     await connect(token, config.iceServers ?? []);
     state.roomId = room;
     $('#room-name').textContent = room;
+    $('#controls-room').textContent = room;
+    document.title = `${room} · Mirror`;
     const url = new URL(location.href);
     url.searchParams.set('room', room);
     url.hash = '';
     history.replaceState(null, '', url);
-    localStorage.setItem('mirrorName', name);
+    writeStore('mirrorName', name);
     syncMediaButtons();
-    if (camera && !camera.enabled) {
-      state.presence.set(state.participantId, { ...presenceOf(state.participantId), cameraOn: false });
-      send({ type: 'camera', on: false });
-      renderTiles();
-      renderPeople();
-    }
-    setSideOpen(window.matchMedia('(min-width: 1024px)').matches);
+    if (camera && !camera.enabled) send({ type: 'camera', on: false });
+    if (mic && !mic.enabled) send({ type: 'mic', on: false });
+    startMeter(state.localStream);
+    startClock();
+    state.statsTimer = setInterval(() => void sampleQuality(), 2000);
+    setLayout(state.layout);
+    setSideOpen(window.matchMedia('(min-width: 1200px)').matches, 'people');
+    renderPeople();
+    renderTiles();
     $('#home').hidden = true;
     $('#call').hidden = false;
     $('.skip').setAttribute('href', '#grid');
+    layoutGrid();
   } catch (err) {
     console.error(err);
     errorEl.textContent = err.message ?? String(err);
@@ -432,7 +827,7 @@ async function join(event) {
     void startPreview();
   } finally {
     joinButton.disabled = false;
-    $('#join-label').textContent = 'Join Meeting';
+    $('#join-label').textContent = 'Join now';
   }
 }
 
@@ -442,7 +837,8 @@ async function connect(token, iceServers) {
   const [audioTrack] = state.localStream.getAudioTracks();
   const [videoTrack] = state.localStream.getVideoTracks();
 
-  pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [state.localStream] });
+  const audioTx = pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [state.localStream] });
+  state.audioSender = audioTx.sender;
   let videoTx;
   try {
     // L1T3: three temporal layers so the server can drop to 15 or 7.5 fps per viewer.
@@ -473,8 +869,9 @@ async function connect(token, iceServers) {
     const ice = pc.iceConnectionState;
     if (ice === 'connected' || ice === 'completed') showNotice('');
     else if (ice === 'checking' || ice === 'new') showNotice('Connecting media…');
-    else if (ice === 'disconnected') showNotice('Media connection is unstable. It will drop if this continues.');
-    else if (ice === 'failed') showNotice('Media did not connect. Leave the room and join again.');
+    else if (ice === 'disconnected') showNotice('Connection is unstable. Trying to recover…');
+    else if (ice === 'failed') showNotice('Media did not connect. Leave the meeting and join again.');
+    void sampleQuality();
   };
   pc.oniceconnectionstatechange = onIce;
   pc.onconnectionstatechange = onIce;
@@ -485,7 +882,7 @@ async function connect(token, iceServers) {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   state.ws = ws;
   await new Promise((resolve, reject) => {
-    ws.onerror = () => reject(new Error('could not reach the signaling server'));
+    ws.onerror = () => reject(new Error('Could not reach the signaling server.'));
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: 'join', token, sdp: pc.localDescription.sdp }));
     };
@@ -516,11 +913,19 @@ async function connect(token, iceServers) {
 
 async function onJoined(msg) {
   state.participantId = msg.participantId;
-  state.names.set(msg.participantId, String(new FormData(form).get('name')));
-  state.presence.set(msg.participantId, { cameraOn: true, handRaised: false });
+  state.names.set(msg.participantId, String(new FormData(form).get('name')).trim());
+  state.presence.set(msg.participantId, {
+    cameraOn: state.localStream.getVideoTracks()[0]?.enabled !== false,
+    micOn: state.localStream.getAudioTracks()[0]?.enabled !== false,
+    handRaised: false,
+  });
   for (const p of msg.participants) {
     state.names.set(p.id, p.name);
-    state.presence.set(p.id, { cameraOn: p.cameraOn !== false, handRaised: p.handRaised === true });
+    state.presence.set(p.id, {
+      cameraOn: p.cameraOn !== false,
+      micOn: p.micOn !== false,
+      handRaised: p.handRaised === true,
+    });
   }
   await state.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
 
@@ -535,17 +940,21 @@ async function onJoined(msg) {
   });
   const sink = $('#audio-sink');
   sink.textContent = '';
+  const speaker = readStore(DEVICE_KEYS.audiooutput);
   msg.slotMids.audio.forEach((mid) => {
     const t = byMid.get(mid);
     if (!t) return;
     const audio = document.createElement('audio');
     audio.autoplay = true;
     audio.srcObject = new MediaStream([t.receiver.track]);
+    if (speaker && canPickSpeaker) audio.setSinkId(speaker).catch(() => {});
     sink.append(audio);
   });
 
-  $('#recording').hidden = !msg.recording;
-  if (msg.recordingUnavailableReason) showNotice(msg.recordingUnavailableReason);
+  state.recording = msg.recording === true;
+  $('#toggle-record').hidden = !msg.recordingAllowed && !state.recording;
+  renderRecording();
+  if (state.recording) toast('This meeting is being recorded');
   renderPeople();
   renderTiles();
   void applyVideoQuality();
@@ -557,84 +966,170 @@ function onMessage(msg) {
       state.names.set(msg.participant.id, msg.participant.name);
       state.presence.set(msg.participant.id, {
         cameraOn: msg.participant.cameraOn !== false,
+        micOn: msg.participant.micOn !== false,
         handRaised: msg.participant.handRaised === true,
       });
+      toast(`${msg.participant.name} joined`);
       renderPeople();
       void applyVideoQuality();
       break;
     case 'participantLeft':
+      if (state.names.has(msg.id)) toast(`${displayName(msg.id)} left`);
       state.names.delete(msg.id);
       state.presence.delete(msg.id);
       state.reactions.delete(msg.id);
       state.speakers.delete(msg.id);
+      if (state.lastSpeaker === msg.id) state.lastSpeaker = null;
       state.pins = state.pins.filter((p) => p !== msg.id);
       renderPeople();
       renderTiles();
       void applyVideoQuality();
       break;
     case 'camera':
-      state.presence.set(msg.id, { ...presenceOf(msg.id), cameraOn: msg.on === true });
+      setPresence(msg.id, { cameraOn: msg.on === true });
+      renderTiles();
+      renderPeople();
+      break;
+    case 'mic':
+      setPresence(msg.id, { micOn: msg.on === true });
       renderTiles();
       renderPeople();
       break;
     case 'hand':
-      state.presence.set(msg.id, { ...presenceOf(msg.id), handRaised: msg.raised === true });
+      setPresence(msg.id, { handRaised: msg.raised === true });
+      if (msg.raised === true && msg.id !== state.participantId) toast(`${displayName(msg.id)} raised a hand`);
       renderTiles();
       renderPeople();
       break;
     case 'react':
       showReaction(msg.id, msg.emoji);
       break;
+    case 'chat':
+      addMessage(msg);
+      break;
     case 'slots':
       state.videoSlots = msg.video;
       state.audioSlots = msg.audio;
       renderTiles();
       break;
-    case 'speakers':
+    case 'speakers': {
       state.speakers = new Set(msg.ids);
+      const other = msg.ids.find((id) => id !== state.participantId);
+      if (other) state.lastSpeaker = other;
       renderTiles();
       renderPeople();
       break;
+    }
+    case 'recording': {
+      state.recording = msg.on === true;
+      state.recordPending = false;
+      $('#toggle-record').hidden = false;
+      renderRecording();
+      const who = msg.id === state.participantId ? 'You' : msg.by;
+      toast(`${who} ${state.recording ? 'started' : 'stopped'} recording`);
+      break;
+    }
     case 'error':
-      showNotice(msg.message);
+      if (msg.code === 'recording_unavailable') {
+        state.recordPending = false;
+        renderRecording();
+        toast(msg.message);
+      } else {
+        showNotice(msg.message);
+      }
       break;
   }
 }
+
+// ---------- meeting clock and connection quality ----------
+
+function startClock() {
+  state.joinedAt = Date.now();
+  const tick = () => {
+    const total = Math.floor((Date.now() - state.joinedAt) / 1000);
+    const h = Math.floor(total / 3600);
+    const m = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+    const s = String(total % 60).padStart(2, '0');
+    $('#clock').textContent = h ? `${h}:${m}:${s}` : `${m}:${s}`;
+  };
+  tick();
+  state.clockTimer = setInterval(tick, 1000);
+}
+
+const QUALITY_NAMES = ['checking', 'poor', 'fair', 'good', 'excellent'];
+
+async function sampleQuality() {
+  const pc = state.pc;
+  if (!pc) return;
+  let rtt = null;
+  let lost = 0;
+  let received = 0;
+  try {
+    const report = await pc.getStats();
+    report.forEach((s) => {
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded' && s.currentRoundTripTime != null) {
+        rtt = s.currentRoundTripTime;
+      }
+      if (s.type === 'inbound-rtp') {
+        lost += s.packetsLost ?? 0;
+        received += s.packetsReceived ?? 0;
+      }
+    });
+  } catch {
+    return;
+  }
+  const prev = state.lossSample;
+  state.lossSample = { lost, received };
+  const dLost = prev ? Math.max(0, lost - prev.lost) : 0;
+  const dRecv = prev ? Math.max(0, received - prev.received) : 0;
+  const loss = dLost + dRecv > 0 ? dLost / (dLost + dRecv) : 0;
+  const ice = pc.iceConnectionState;
+  let level = 0;
+  if (ice === 'failed' || ice === 'disconnected') level = 1;
+  else if (rtt != null) {
+    if (rtt < 0.15 && loss < 0.02) level = 4;
+    else if (rtt < 0.3 && loss < 0.05) level = 3;
+    else if (rtt < 0.5 && loss < 0.12) level = 2;
+    else level = 1;
+  }
+  const el = $('#quality');
+  el.dataset.level = String(level);
+  const detail = rtt != null ? ` · ${Math.round(rtt * 1000)} ms · ${(loss * 100).toFixed(1)}% loss` : '';
+  const label = `Connection quality: ${QUALITY_NAMES[level]}${detail}`;
+  el.setAttribute('aria-label', label);
+  el.title = label;
+}
+
+// ---------- local media ----------
 
 function teardown() {
   state.ws?.close();
   state.pc?.close();
   state.localStream?.getTracks().forEach((t) => t.stop());
-  Object.assign(state, {
-    ws: null,
-    pc: null,
-    localStream: null,
-    participantId: null,
-    names: new Map(),
-    speakers: new Set(),
-    pins: [],
-    page: 0,
-    videoSlots: Array(VIDEO_SLOTS).fill(null),
-    audioSlots: Array(AUDIO_SLOTS).fill(null),
-    videoTransceivers: [],
-    audioTransceivers: [],
-    videoSender: null,
-    qualityKey: '',
-    presence: new Map(),
-    reactions: new Map(),
-  });
+  clearInterval(state.clockTimer);
+  clearInterval(state.statsTimer);
+  stopMeter();
+  Object.assign(state, freshCallState(), { localStream: null });
   for (const timer of showReaction.timers.values()) clearTimeout(timer);
   showReaction.timers.clear();
   syncMediaButtons();
-  setToggle($('#raise-hand'), false, 'Raise hand');
+  setToggle($('#raise-hand'), false, 'Raise hand', 'H');
   setReactionsOpen(false);
   setSideOpen(false);
+  for (const dialog of document.querySelectorAll('#call dialog[open]')) dialog.close();
+  $('#messages').textContent = '';
+  $('#chat-empty').hidden = false;
+  renderUnread();
+  $('#quality').dataset.level = '0';
+  $('#recording').hidden = true;
+  $('#toggle-record').hidden = true;
   $('#self-wrap').classList.remove('camera-off');
   $('#self-avatar').classList.remove('show');
   $('#self-hand').hidden = true;
   $('#self-reaction').hidden = true;
   $('#notice').textContent = '';
   $('#toast').textContent = '';
+  document.title = 'Mirror';
 }
 
 function streamIsLive(stream) {
@@ -647,10 +1142,10 @@ function syncMediaButtons() {
   const micOff = !mic?.enabled;
   const camOff = !cam?.enabled;
   for (const button of [$('#toggle-mic'), $('#preview-mic')]) {
-    setToggle(button, micOff, micOff ? 'Unmute microphone' : 'Mute microphone');
+    setToggle(button, micOff, micOff ? 'Unmute microphone' : 'Mute microphone', 'M');
   }
   for (const button of [$('#toggle-cam'), $('#preview-cam')]) {
-    setToggle(button, camOff, camOff ? 'Turn on camera' : 'Turn off camera');
+    setToggle(button, camOff, camOff ? 'Turn on camera' : 'Turn off camera', 'V');
   }
   $('#preview-mic').disabled = !mic;
   $('#preview-cam').disabled = !cam;
@@ -661,6 +1156,12 @@ function toggleMic() {
   if (!track) return;
   track.enabled = !track.enabled;
   syncMediaButtons();
+  if (state.participantId) {
+    setPresence(state.participantId, { micOn: track.enabled });
+    send({ type: 'mic', on: track.enabled });
+    renderSelf();
+    renderPeople();
+  }
 }
 
 function toggleCam() {
@@ -670,11 +1171,38 @@ function toggleCam() {
   syncMediaButtons();
   renderPreview();
   if (state.participantId) {
-    state.presence.set(state.participantId, { ...presenceOf(state.participantId), cameraOn: track.enabled });
+    setPresence(state.participantId, { cameraOn: track.enabled });
     send({ type: 'camera', on: track.enabled });
     renderTiles();
     renderPeople();
   }
+}
+
+function renderRecording() {
+  $('#recording').hidden = !state.recording;
+  const button = $('#toggle-record');
+  const label = state.recording ? 'Stop recording' : 'Start recording';
+  button.setAttribute('aria-pressed', String(state.recording));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.disabled = state.recordPending;
+}
+
+function toggleRecording() {
+  if (!state.participantId || state.recordPending) return;
+  state.recordPending = true;
+  renderRecording();
+  send({ type: 'record', on: !state.recording });
+}
+
+function toggleHand() {
+  if (!state.participantId) return;
+  const raised = !presenceOf(state.participantId).handRaised;
+  setToggle($('#raise-hand'), raised, raised ? 'Lower hand' : 'Raise hand', 'H');
+  setPresence(state.participantId, { handRaised: raised });
+  send({ type: 'hand', raised });
+  renderTiles();
+  renderPeople();
 }
 
 function mediaErrorText(err) {
@@ -683,9 +1211,10 @@ function mediaErrorText(err) {
     case 'NotAllowedError':
       return 'Camera and microphone are blocked. Allow them in your browser’s site settings, then try again.';
     case 'NotFoundError':
-      return 'No camera or microphone was found on this device.';
+    case 'OverconstrainedError':
+      return 'That camera or microphone is not available on this device.';
     case 'NotReadableError':
-      return 'Your camera is busy in another app. Close it, then try again.';
+      return 'Your camera or microphone is busy in another app. Close it, then try again.';
     default:
       return err?.message ?? String(err);
   }
@@ -700,7 +1229,7 @@ async function startPreview() {
   if (!streamIsLive(state.localStream)) {
     try {
       if (!navigator.mediaDevices) throw new Error('insecure context');
-      const stream = await navigator.mediaDevices.getUserMedia(MEDIA_CONSTRAINTS);
+      const stream = await openMedia();
       if (request !== previewRequest || state.participantId) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -712,6 +1241,7 @@ async function startPreview() {
       $('#preview-message').hidden = false;
       syncMediaButtons();
       renderPreview();
+      void refreshDevices();
       return;
     }
   }
@@ -723,6 +1253,9 @@ async function startPreview() {
   video.play().catch(() => {});
   syncMediaButtons();
   renderPreview();
+  startMeter(state.localStream);
+  // Device labels are only readable after permission is granted.
+  void refreshDevices();
 }
 
 function renderPreview() {
@@ -746,11 +1279,6 @@ function showHome() {
   void startPreview();
 }
 
-function setSideOpen(open) {
-  $('#call').classList.toggle('side-open', open);
-  setToggle($('#toggle-people'), open, open ? 'Hide people' : 'Show people');
-}
-
 function setReactionsOpen(open) {
   $('#reactions').hidden = !open;
   $('#react-toggle').setAttribute('aria-expanded', String(open));
@@ -762,7 +1290,7 @@ function toast(text) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => {
     el.textContent = '';
-  }, 2600);
+  }, 3200);
 }
 
 async function copyInvite() {
@@ -776,16 +1304,19 @@ async function copyInvite() {
   }
 }
 
+function leave() {
+  send({ type: 'leave' });
+  teardown();
+  showHome();
+}
+
+// ---------- wiring ----------
+
 form.addEventListener('submit', (event) => {
   previewRequest++;
   void join(event);
 });
-$('#leave').onclick = () => {
-  if (!confirm('Leave this room?')) return;
-  send({ type: 'leave' });
-  teardown();
-  showHome();
-};
+$('#leave').onclick = leave;
 $('#toggle-mic').onclick = toggleMic;
 $('#preview-mic').onclick = toggleMic;
 $('#toggle-cam').onclick = toggleCam;
@@ -794,15 +1325,8 @@ $('#preview-retry').onclick = () => void startPreview();
 $('#preview').addEventListener('resize', renderPreview);
 $('#preview').addEventListener('loadeddata', renderPreview);
 form.querySelector('input[name=name]').addEventListener('input', renderPreview);
-$('#raise-hand').onclick = (e) => {
-  if (!state.participantId) return;
-  const raised = e.currentTarget.getAttribute('aria-pressed') !== 'true';
-  setToggle(e.currentTarget, raised, raised ? 'Lower hand' : 'Raise hand');
-  state.presence.set(state.participantId, { ...presenceOf(state.participantId), handRaised: raised });
-  send({ type: 'hand', raised });
-  renderTiles();
-  renderPeople();
-};
+$('#raise-hand').onclick = toggleHand;
+$('#toggle-record').onclick = toggleRecording;
 $('#react-toggle').onclick = () => setReactionsOpen($('#reactions').hidden);
 $('#reactions').addEventListener('click', (e) => {
   const button = e.target.closest('button[data-emoji]');
@@ -813,15 +1337,38 @@ $('#reactions').addEventListener('click', (e) => {
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.reaction-wrap')) setReactionsOpen(false);
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#reactions').hidden) {
-    setReactionsOpen(false);
-    $('#react-toggle').focus();
+$('#toggle-people').onclick = () => togglePanel('people');
+$('#toggle-chat').onclick = () => togglePanel('chat');
+$('#close-side').onclick = () => setSideOpen(false);
+$('#tab-people').onclick = () => setSideOpen(true, 'people');
+$('#tab-chat').onclick = () => setSideOpen(true, 'chat', true);
+$('#toggle-layout').onclick = () => setLayout(state.layout === 'speaker' ? 'grid' : 'speaker');
+$('#copy-link').onclick = () => void copyInvite();
+$('#open-devices').onclick = () => {
+  void refreshDevices();
+  $('#devices-dialog').showModal();
+};
+$('#open-shortcuts').onclick = () => $('#shortcuts-dialog').showModal();
+for (const dialog of document.querySelectorAll('.modal')) {
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+}
+for (const select of document.querySelectorAll('.device-select')) {
+  select.addEventListener('change', () => void chooseDevice(select.dataset.kind, select.value));
+}
+navigator.mediaDevices?.addEventListener?.('devicechange', () => void refreshDevices());
+$('#chat-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendChat();
+});
+$('#chat-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendChat();
   }
 });
-$('#toggle-people').onclick = () => setSideOpen(!$('#call').classList.contains('side-open'));
-$('#close-people').onclick = () => setSideOpen(false);
-$('#copy-link').onclick = () => void copyInvite();
+$('#chat-input').addEventListener('input', fitChatInput);
 $('#prev-page').onclick = () => {
   state.page = Math.max(0, state.page - 1);
   sendPrefs();
@@ -836,12 +1383,37 @@ document.addEventListener('visibilitychange', () => {
   if (state.participantId) sendPrefs();
 });
 
+const SHORTCUTS = {
+  m: toggleMic,
+  v: toggleCam,
+  h: toggleHand,
+  l: () => setLayout(state.layout === 'speaker' ? 'grid' : 'speaker'),
+  p: () => togglePanel('people'),
+  c: () => togglePanel('chat'),
+  '?': () => $('#shortcuts-dialog').showModal(),
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#reactions').hidden) {
+    setReactionsOpen(false);
+    $('#react-toggle').focus();
+    return;
+  }
+  if (!state.participantId || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (document.querySelector('#call dialog[open]')) return;
+  const action = SHORTCUTS[e.key.toLowerCase()] ?? SHORTCUTS[e.key];
+  if (!action) return;
+  e.preventDefault();
+  action();
+});
+
 const roomInput = form.querySelector('input[name=room]');
 const roomFromUrl = new URLSearchParams(location.search).get('room');
 if (roomFromUrl && /^[A-Za-z0-9_-]{1,48}$/.test(roomFromUrl)) roomInput.value = roomFromUrl;
-const savedName = localStorage.getItem('mirrorName');
+const savedName = readStore('mirrorName');
 if (savedName) form.querySelector('input[name=name]').value = savedName;
-const savedApiKey = localStorage.getItem('mirrorApiKey');
+const savedApiKey = readStore('mirrorApiKey');
 if (savedApiKey) form.querySelector('input[name=apiKey]').value = savedApiKey;
 
 fetch('/config')

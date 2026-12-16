@@ -232,10 +232,16 @@ function handleSocket(ws: WebSocket): void {
       await rooms.setPrefs(participantId, Array.isArray(msg.pins) ? msg.pins : [], Number(msg.page), Boolean(msg.hidden));
     } else if (msg.type === 'camera') {
       rooms.setCamera(participantId, msg.on === true);
+    } else if (msg.type === 'mic') {
+      rooms.setMic(participantId, msg.on === true);
     } else if (msg.type === 'hand') {
       rooms.setHand(participantId, msg.raised === true);
     } else if (msg.type === 'react') {
       rooms.react(participantId, String(msg.emoji ?? ''));
+    } else if (msg.type === 'chat') {
+      rooms.chat(participantId, String(msg.text ?? ''));
+    } else if (msg.type === 'record') {
+      await rooms.setRecording(participantId, msg.on === true);
     } else if (msg.type === 'leave') {
       const id = participantId;
       participantId = null;
@@ -284,7 +290,7 @@ async function main(): Promise<void> {
     console.warn('[signaling] ADMIN_API_KEY is not set; /admin is only reachable from localhost');
   }
   await settings.load();
-  console.log(`[signaling] recording for new rooms: ${settings.get().recordingEnabled ? 'on' : 'off'}`);
+  console.log(`[signaling] recording ${settings.get().recordingEnabled ? 'allowed' : 'turned off'}; participants start it`);
 
   await mkdir(config.egress.recordingsDir, { recursive: true });
   const recovered = await recoverIncompleteRooms(config.egress.recordingsDir, config.egress.ffmpegPath);

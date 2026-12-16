@@ -35,6 +35,7 @@ void room_tick_1s(void);
 /* IPC methods. Return NULL on success (result object written to out) or an error message. */
 const char *room_api_create_room(const json_t *params, sbuf_t *out);
 const char *room_api_close_room(const json_t *params, sbuf_t *out);
+const char *room_api_set_recording(const json_t *params, sbuf_t *out);
 const char *room_api_create_participant(const json_t *params, sbuf_t *out);
 const char *room_api_close_participant(const json_t *params, sbuf_t *out);
 const char *room_api_set_viewer_prefs(const json_t *params, sbuf_t *out);

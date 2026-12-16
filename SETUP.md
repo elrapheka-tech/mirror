@@ -57,7 +57,7 @@ Copy `.env.example` to `.env`. `pnpm dev` loads it. An empty value means the def
 | `API_KEY` | empty | If set, `POST /tokens` and `GET /stats` require `Authorization: Bearer` |
 | `JWT_SECRET` | a published dev secret | HMAC secret for room tokens. Set this anywhere but a laptop |
 | `ADMIN_API_KEY` | empty | If set, `/admin` and `/admin/settings` require it. If empty, those routes answer only from localhost |
-| `SETTINGS_FILE` | `data/settings.json` | Saved admin settings, including whether new rooms are recorded |
+| `SETTINGS_FILE` | `data/settings.json` | Saved admin settings, including whether recording is allowed |
 | `ICE_SERVERS` | `[]` | JSON array of RTCIceServer objects handed to the browser |
 
 ### Media workers
@@ -71,7 +71,7 @@ Copy `.env.example` to `.env`. `pnpm dev` loads it. An empty value means the def
 | `MEDIA_PORT_BASE` | `40000` | First worker's UDP port. The next workers take the following ports |
 | `ANNOUNCED_IP` | `127.0.0.1` | Address placed in the SDP answer |
 | `VIDEO_CODECS` | `vp9,vp8` | Preference order. The room uses the first codec the first participant can send |
-| `ROOM_EMPTY_TIMEOUT_SEC` | `10` | How long an empty room stays open before the recording is finalized |
+| `ROOM_EMPTY_TIMEOUT_SEC` | `10` | How long an empty room stays open before it closes and any running recording is finalized |
 
 Worker tuning, applied only when the variable is set:
 
@@ -102,7 +102,7 @@ Joins are refused when the projected outbound rate would pass `CAPACITY_MBPS`. T
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RECORDING_ENABLED` | `true` | Starting value, until an admin changes it. The saved setting then wins |
+| `RECORDING_ENABLED` | `true` | Whether participants may start recording. Rooms are never recorded until someone does. Starting value, until an admin changes it; the saved setting then wins |
 | `RECORDINGS_DIR` | `recordings` | Local recording directories |
 | `RECORDING_MIN_FREE_GB` | `10` | Below this, new rooms are not recorded |
 | `CLEANUP_WATERMARK_GB` | `30` | Below this free space, upload runs immediately |

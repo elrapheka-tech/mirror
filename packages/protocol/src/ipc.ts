@@ -69,6 +69,11 @@ export interface WorkerStats {
 export interface WorkerMethods {
   createRoom: { params: CreateRoomParams; result: Record<string, never> };
   closeRoom: { params: { roomId: string }; result: { tracks: RecordedTrack[] } };
+  /** Start (fresh recordDir) or stop. Stopping returns the tracks of the session that ended. */
+  setRecording: {
+    params: { roomId: string; record: boolean; recordDir: string };
+    result: { tracks: RecordedTrack[] };
+  };
   createParticipant: { params: CreateParticipantParams; result: Record<string, never> };
   closeParticipant: { params: { participantId: string }; result: Record<string, never> };
   setViewerPrefs: { params: ViewerPrefsParams; result: Record<string, never> };

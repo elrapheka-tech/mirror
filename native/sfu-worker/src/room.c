@@ -1155,10 +1155,8 @@ const char *room_api_create_room(const json_t *params, sbuf_t *out) {
     return NULL;
 }
 
-const char *room_api_close_room(const json_t *params, sbuf_t *out) {
-    room_t *r = find_room(json_get_str(params, "roomId", ""));
-    if (!r) return "unknown room";
-    while (r->nmembers) remove_participant(r->members[0]);
+/* Writes {"tracks":[...]} for every track recorded since the last call, then forgets them. */
+static void take_tracks(room_t *r, sbuf_t *out) {
     sb_puts(out, "{\"tracks\":[");
     for (int i = 0; i < r->ntracks; i++) {
         rec_track_t *t = &r->tracks[i];
@@ -1174,6 +1172,14 @@ const char *room_api_close_room(const json_t *params, sbuf_t *out) {
                   (unsigned long long)t->started_ms);
     }
     sb_puts(out, "]}");
+    r->ntracks = 0;
+}
+
+const char *room_api_close_room(const json_t *params, sbuf_t *out) {
+    room_t *r = find_room(json_get_str(params, "roomId", ""));
+    if (!r) return "unknown room";
+    while (r->nmembers) remove_participant(r->members[0]);
+    take_tracks(r, out);
     for (int i = 0; i < g_nrooms; i++)
         if (g_rooms[i] == r) {
             g_rooms[i] = g_rooms[--g_nrooms];
@@ -1183,6 +1189,27 @@ const char *room_api_close_room(const json_t *params, sbuf_t *out) {
     free(r->order);
     free(r->tracks);
     free(r);
+    return NULL;
+}
+
+/* Starts recording into a fresh directory, or stops and returns the tracks of the session that
+ * just ended. Writers open lazily on the next packet, so a start needs no per-participant work. */
+const char *room_api_set_recording(const json_t *params, sbuf_t *out) {
+    room_t *r = find_room(json_get_str(params, "roomId", ""));
+    if (!r) return "unknown room";
+    if (json_get_bool(params, "record", false)) {
+        const char *dir = json_get_str(params, "recordDir", "");
+        if (!*dir) return "recordDir is required";
+        if (r->record) return "already recording";
+        snprintf(r->record_dir, sizeof(r->record_dir), "%s", dir);
+        r->ntracks = 0;
+        r->record = true;
+        sb_puts(out, "{\"tracks\":[]}");
+        return NULL;
+    }
+    r->record = false;
+    for (int i = 0; i < r->nmembers; i++) close_recorders(r->members[i]);
+    take_tracks(r, out);
     return NULL;
 }
 

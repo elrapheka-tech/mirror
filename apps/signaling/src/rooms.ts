@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   AUDIO_SLOTS,
+  CHAT_MAX_CHARS,
   REACTIONS,
   VIDEO_SLOTS,
   type ErrorCode,
@@ -37,22 +38,37 @@ interface Participant {
   roomId: string;
   conn: Connection;
   cameraOn: boolean;
+  micOn: boolean;
   handRaised: boolean;
   lastReactMs: number;
+  /** Token bucket for chat: up to 5 messages at once, refilling one per second. */
+  chatTokens: number;
+  chatRefillMs: number;
 }
 
 interface Room {
   id: string;
   worker: SfuWorker;
   codec: VideoCodec;
+  /** True while a participant-started recording session is running. */
   record: boolean;
   recordDir: string | null;
-  recordingUnavailableReason?: string;
+  recordStartedAt: number;
+  /** Everyone present during the current recording session, for its manifest. */
+  recordRoster: Roster;
+  /** Set while a start or stop is in flight, so overlapping requests are dropped. */
+  recordBusy: boolean;
   participants: Map<string, Participant>;
-  /** Everyone who joined during the room's life, for the recording manifest. */
-  roster: Record<string, { name: string; identity: string }>;
   startedAt: number;
   emptyTimer: NodeJS.Timeout | null;
+}
+
+type Roster = Record<string, { name: string; identity: string }>;
+
+interface RecordingSession {
+  dir: string;
+  roster: Roster;
+  startedAt: number;
 }
 
 export class JoinError extends Error {
@@ -123,37 +139,18 @@ export class RoomManager {
       const codec = offerCodecs[0];
       if (!codec) throw new JoinError('codec_unsupported', 'no common video codec');
 
-      let record = this.settings.get().recordingEnabled;
-      let recordDir: string | null = null;
-      let reason: string | undefined;
-      if (record) {
-        const egress = this.config.egress;
-        await mkdir(egress.recordingsDir, { recursive: true });
-        const free = await freeBytes(egress.recordingsDir);
-        if (free < egress.recordingMinFreeBytes) {
-          record = false;
-          reason = `recording unavailable: only ${(free / 1e9).toFixed(1)} GB free on the recordings disk`;
-          console.warn(`[signaling] ${reason} (room ${roomId})`);
-        } else {
-          recordDir = path.join(egress.recordingsDir, `${roomId}-${Date.now()}`);
-          await mkdir(recordDir, { recursive: true });
-        }
-      }
-      await worker.request('createRoom', {
-        roomId,
-        videoCodec: codec,
-        record,
-        recordDir: recordDir ?? '',
-      });
+      // Rooms start unrecorded; a participant turns recording on with setRecording.
+      await worker.request('createRoom', { roomId, videoCodec: codec, record: false, recordDir: '' });
       const room: Room = {
         id: roomId,
         worker,
         codec,
-        record,
-        recordDir,
-        recordingUnavailableReason: reason,
+        record: false,
+        recordDir: null,
+        recordStartedAt: 0,
+        recordRoster: {},
+        recordBusy: false,
         participants: new Map(),
-        roster: {},
         startedAt: Date.now(),
         emptyTimer: null,
       };
@@ -245,12 +242,15 @@ export class RoomManager {
       roomId: room.id,
       conn,
       cameraOn: true,
+      micOn: true,
       handRaised: false,
       lastReactMs: 0,
+      chatTokens: 5,
+      chatRefillMs: Date.now(),
     };
     const others = [...room.participants.values()].map((p) => this.info(p));
     room.participants.set(id, participant);
-    room.roster[id] = { name: participant.name, identity: participant.identity };
+    if (room.record) room.recordRoster[id] = { name: participant.name, identity: participant.identity };
     this.participants.set(id, participant);
 
     conn.send({
@@ -261,14 +261,14 @@ export class RoomManager {
       slotMids: { video: plan.recvVideo.map((m) => m.mid), audio: plan.recvAudio.map((m) => m.mid) },
       participants: others,
       recording: room.record,
-      recordingUnavailableReason: room.recordingUnavailableReason,
+      recordingAllowed: this.settings.get().recordingEnabled,
     });
     this.broadcast(room, { type: 'participantJoined', participant: this.info(participant) }, id);
     return id;
   }
 
   private info(p: Participant): ParticipantInfo {
-    return { id: p.id, name: p.name, cameraOn: p.cameraOn, handRaised: p.handRaised };
+    return { id: p.id, name: p.name, cameraOn: p.cameraOn, micOn: p.micOn, handRaised: p.handRaised };
   }
 
   private inRoom(participantId: string): { participant: Participant; room: Room } | null {
@@ -282,6 +282,13 @@ export class RoomManager {
     if (!found || found.participant.cameraOn === on) return;
     found.participant.cameraOn = on;
     this.broadcast(found.room, { type: 'camera', id: participantId, on });
+  }
+
+  setMic(participantId: string, on: boolean): void {
+    const found = this.inRoom(participantId);
+    if (!found || found.participant.micOn === on) return;
+    found.participant.micOn = on;
+    this.broadcast(found.room, { type: 'mic', id: participantId, on });
   }
 
   setHand(participantId: string, raised: boolean): void {
@@ -298,6 +305,88 @@ export class RoomManager {
     if (now - found.participant.lastReactMs < 400) return;
     found.participant.lastReactMs = now;
     this.broadcast(found.room, { type: 'react', id: participantId, emoji });
+  }
+
+  chat(participantId: string, text: string): void {
+    const found = this.inRoom(participantId);
+    const body = text.trim().slice(0, CHAT_MAX_CHARS);
+    if (!found || !body) return;
+    const p = found.participant;
+    const now = Date.now();
+    p.chatTokens = Math.min(5, p.chatTokens + (now - p.chatRefillMs) / 1000);
+    p.chatRefillMs = now;
+    if (p.chatTokens < 1) return;
+    p.chatTokens -= 1;
+    this.broadcast(found.room, { type: 'chat', id: p.id, name: p.name, text: body, at: now });
+  }
+
+  /** Starts or stops recording the participant's room. Refusals go back to the asker only. */
+  async setRecording(participantId: string, on: boolean): Promise<void> {
+    const found = this.inRoom(participantId);
+    if (!found) return;
+    const { participant, room } = found;
+    if (room.record === on || room.recordBusy) return;
+    const refuse = (message: string) =>
+      participant.conn.send({ type: 'error', code: 'recording_unavailable', message });
+    room.recordBusy = true;
+    try {
+      if (on) {
+        if (!this.settings.get().recordingEnabled) return refuse('Recording is turned off on this server.');
+        const egress = this.config.egress;
+        await mkdir(egress.recordingsDir, { recursive: true });
+        const free = await freeBytes(egress.recordingsDir);
+        if (free < egress.recordingMinFreeBytes) {
+          return refuse(`Recording is unavailable: only ${(free / 1e9).toFixed(1)} GB free on the server.`);
+        }
+        const dir = path.join(egress.recordingsDir, `${room.id}-${Date.now()}`);
+        await mkdir(dir, { recursive: true });
+        await room.worker.request('setRecording', { roomId: room.id, record: true, recordDir: dir });
+        if (this.rooms.get(room.id) !== room) return;
+        room.record = true;
+        room.recordDir = dir;
+        room.recordStartedAt = Date.now();
+        room.recordRoster = {};
+        for (const p of room.participants.values()) room.recordRoster[p.id] = { name: p.name, identity: p.identity };
+      } else {
+        const { tracks } = await room.worker.request('setRecording', { roomId: room.id, record: false, recordDir: '' });
+        const session = this.takeSession(room);
+        if (session) void this.finalizeSession(room, session, tracks);
+      }
+      console.log(`[signaling] ${room.id}: recording ${on ? 'started' : 'stopped'} by ${participant.name}`);
+      this.broadcast(room, { type: 'recording', on, id: participant.id, by: participant.name });
+    } catch (err) {
+      refuse(`Could not ${on ? 'start' : 'stop'} recording: ${(err as Error).message}`);
+    } finally {
+      room.recordBusy = false;
+    }
+  }
+
+  private takeSession(room: Room): RecordingSession | null {
+    const session = room.recordDir
+      ? { dir: room.recordDir, roster: room.recordRoster, startedAt: room.recordStartedAt }
+      : null;
+    room.record = false;
+    room.recordDir = null;
+    room.recordRoster = {};
+    return session;
+  }
+
+  private async finalizeSession(room: Room, session: RecordingSession, tracks: RecordedTrack[]): Promise<void> {
+    try {
+      const manifest = await finalizeRoom({
+        roomId: room.id,
+        dir: session.dir,
+        tracks,
+        roster: session.roster,
+        startedAt: session.startedAt,
+        endedAt: Date.now(),
+        codec: room.codec,
+        ffmpegPath: this.config.egress.ffmpegPath,
+      });
+      console.log(`[signaling] recording ${room.id} ready: ${manifest.files.length} file(s) in ${session.dir}`);
+    } catch (err) {
+      console.error(`[signaling] finalize ${room.id} failed: ${(err as Error).message}`);
+    }
   }
 
   async setPrefs(participantId: string, pins: string[], page: number, hidden: boolean) {
@@ -348,26 +437,10 @@ export class RoomManager {
       }
     }
     console.log(`[signaling] room ${room.id} ended (${tracks.length} recorded tracks)`);
-    if (!room.recordDir) return;
+    const session = this.takeSession(room);
     // Recovery on next start handles rooms whose worker died (no track list).
-    if (workerDied) return;
-    try {
-      const manifest = await finalizeRoom({
-        roomId: room.id,
-        dir: room.recordDir,
-        tracks,
-        roster: room.roster,
-        startedAt: room.startedAt,
-        endedAt: Date.now(),
-        codec: room.codec,
-        ffmpegPath: this.config.egress.ffmpegPath,
-      });
-      console.log(
-        `[signaling] recording ${room.id} ready: ${manifest.files.length} file(s) in ${room.recordDir}`,
-      );
-    } catch (err) {
-      console.error(`[signaling] finalize ${room.id} failed: ${(err as Error).message}`);
-    }
+    if (!session || workerDied) return;
+    await this.finalizeSession(room, session, tracks);
   }
 
   private broadcast(room: Room, msg: ServerMessage, exceptId?: string): void {

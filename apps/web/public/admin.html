@@ -3,23 +3,37 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b0d12" />
+    <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
     <title>Mirror Admin</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
+    <script src="/theme.js"></script>
   </head>
   <body>
     <main class="admin-page">
       <form id="admin" class="card">
-        <a class="logo" href="/" translate="no">
-          <span class="logo-mark" aria-hidden="true"
-            ><svg class="icon"><use href="/icons.svg#video" /></svg
-          ></span>
-          Mirror
-        </a>
-        <h1>Admin Settings</h1>
+        <div class="card-head">
+          <a class="logo" href="/" translate="no">
+            <span class="logo-mark" aria-hidden="true"
+              ><svg class="icon"><use href="/icons.svg#video" /></svg
+            ></span>
+            Mirror
+          </a>
+          <button
+            type="button"
+            class="icon-btn theme-toggle"
+            aria-label="Theme: system"
+            title="Theme: system"
+          >
+            <svg class="icon when-system" aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
+            <svg class="icon when-light" aria-hidden="true"><use href="/icons.svg#sun" /></svg>
+            <svg class="icon when-dark" aria-hidden="true"><use href="/icons.svg#moon" /></svg>
+          </button>
+        </div>
+        <h1>Admin settings</h1>
         <div class="field" id="key-row">
-          <label for="key">Admin Key</label>
+          <label for="key">Admin key</label>
           <div class="input-wrap">
             <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#shield" /></svg>
             <input id="key" class="input" type="password" autocomplete="off" spellcheck="false" />
@@ -27,8 +41,8 @@
         </div>
         <label class="switch">
           <span class="switch-text">
-            <strong>Record New Rooms</strong>
-            <small>Rooms already running keep their current setting.</small>
+            <strong>Allow recording</strong>
+            <small>Participants can start and stop recording in their meetings. Recordings in progress keep going.</small>
           </span>
           <input id="recording" type="checkbox" role="switch" disabled />
         </label>

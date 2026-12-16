@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface Settings {
-  /** Whether newly created rooms are recorded. Rooms already running keep their state. */
+  /** Whether participants may start recording. Recordings already running are not stopped. */
   recordingEnabled: boolean;
 }
 

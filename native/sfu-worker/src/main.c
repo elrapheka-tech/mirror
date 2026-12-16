@@ -25,6 +25,8 @@ static void on_message(json_t *msg) {
     const char *err;
     if (strcmp(method, "createRoom") == 0) err = room_api_create_room(params, &result);
     else if (strcmp(method, "closeRoom") == 0) err = room_api_close_room(params, &result);
+    else if (strcmp(method, "setRecording") == 0)
+        err = room_api_set_recording(params, &result);
     else if (strcmp(method, "createParticipant") == 0)
         err = room_api_create_participant(params, &result);
     else if (strcmp(method, "closeParticipant") == 0)
