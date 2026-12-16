@@ -32,7 +32,9 @@ function setToggle(button, pressed, label, shortcut = '') {
   if (!button) return;
   button.setAttribute('aria-pressed', String(pressed));
   button.setAttribute('aria-label', label);
-  button.title = shortcut ? `${label} (${shortcut})` : label;
+  // Toolbar buttons show a styled tooltip with their shortcut; others use the native title.
+  if (button.dataset.tip !== undefined) button.dataset.tip = label;
+  else button.title = shortcut ? `${label} (${shortcut})` : label;
 }
 
 function readStore(key) {
@@ -370,12 +372,14 @@ for (const type of ['pointerdown', 'keydown']) {
 
 // ---------- tiles ----------
 
+/** Remote tiles go before your own tile, which lives in the grid markup. */
 function buildTiles() {
-  grid.textContent = '';
+  for (const t of state.tiles) t.tile.remove();
   state.tiles = [];
+  const self = $('#self-wrap');
   for (let i = 0; i < VIDEO_SLOTS; i++) {
     const tile = document.createElement('div');
-    tile.className = 'tile';
+    tile.className = 'tile remote';
     tile.hidden = true;
     const video = document.createElement('video');
     video.autoplay = true;
@@ -399,27 +403,26 @@ function buildTiles() {
     const name = document.createElement('span');
     name.className = 'name';
     label.append(muted, name);
-    tile.append(video, avatar, hand, reaction, label);
-    grid.append(tile);
-    state.tiles.push({ tile, video, avatar, hand, reaction, muted, name });
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'tile-pin';
+    pin.append(icon('pin', 'sm'));
+    pin.onclick = () => {
+      const id = state.videoSlots[i];
+      if (id) togglePin(id);
+    };
+    tile.append(video, avatar, hand, reaction, label, pin);
+    grid.insertBefore(tile, self);
+    state.tiles.push({ tile, video, avatar, hand, reaction, muted, name, pin });
   }
-  const empty = document.createElement('div');
-  empty.className = 'empty';
-  empty.id = 'empty';
-  const badge = document.createElement('span');
-  badge.className = 'empty-icon';
-  badge.append(icon('users', 'lg'));
-  const title = document.createElement('h2');
-  title.textContent = 'You’re the only one here';
-  const text = document.createElement('p');
-  text.textContent = 'Share the invite link and others will show up here when they join.';
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.className = 'btn btn-primary';
-  copy.append(icon('link', 'sm'), 'Copy invite link');
-  copy.onclick = () => void copyInvite();
-  empty.append(badge, title, text, copy);
-  grid.append(empty);
+}
+
+function togglePin(id) {
+  const pinned = state.pins.includes(id);
+  state.pins = pinned ? state.pins.filter((p) => p !== id) : [...state.pins, id].slice(-VIDEO_SLOTS);
+  sendPrefs();
+  renderPeople();
+  renderTiles();
 }
 
 function featuredId(visible) {
@@ -458,19 +461,25 @@ function renderTiles() {
       .filter(Boolean)
       .join(', ');
     t.tile.setAttribute('aria-label', status);
+    const pinned = state.pins.includes(id);
+    t.pin.setAttribute('aria-pressed', String(pinned));
+    t.pin.setAttribute('aria-label', `${pinned ? 'Unpin' : 'Pin'} ${name}`);
+    t.pin.title = pinned ? 'Unpin' : 'Pin to keep on screen';
     if (live) t.video.play().catch(() => {});
   });
-  const empty = $('#empty');
-  if (empty) empty.hidden = visible.length > 0;
+  // Alone in speaker view, your own tile takes the stage.
+  $('#self-wrap').classList.toggle('featured', state.layout === 'speaker' && !featured);
+  $('#empty').hidden = !state.participantId || visible.length > 0;
   layoutGrid();
   renderSelf();
 }
 
 /** Pick the column count that gives the largest 16:9 tiles for the space available. */
 function layoutGrid() {
-  const count = state.tiles.filter((t) => !t.tile.hidden).length;
+  const count = state.tiles.filter((t) => !t.tile.hidden).length + 1;
   grid.classList.toggle('solo', count <= 1);
-  if (state.layout === 'speaker' || count === 0) {
+  if (state.layout === 'speaker') {
+    grid.style.removeProperty('--tile-ar');
     grid.style.removeProperty('--cols');
     grid.style.removeProperty('--tile-w');
     return;
@@ -478,12 +487,15 @@ function layoutGrid() {
   const gap = 8;
   const w = grid.clientWidth;
   const h = grid.clientHeight;
+  // Phones held upright get portrait tiles; cameras are cover-cropped to fit.
+  const ratio = w / Math.max(1, h) < 0.75 && count > 1 ? 3 / 4 : 16 / 9;
   let best = { cols: 1, width: 0 };
   for (let cols = 1; cols <= count; cols++) {
     const rows = Math.ceil(count / cols);
-    const width = Math.min((w - gap * (cols - 1)) / cols, ((h - gap * (rows - 1)) / rows) * (16 / 9));
+    const width = Math.min((w - gap * (cols - 1)) / cols, ((h - gap * (rows - 1)) / rows) * ratio);
     if (width > best.width) best = { cols, width };
   }
+  grid.style.setProperty('--tile-ar', ratio === 16 / 9 ? '16 / 9' : '3 / 4');
   grid.style.setProperty('--cols', String(best.cols));
   grid.style.setProperty('--tile-w', `${Math.max(0, Math.floor(best.width))}px`);
 }
@@ -497,6 +509,7 @@ function renderSelf() {
   const presence = presenceOf(id);
   const live = showingVideo(id, video);
   wrap.classList.toggle('camera-off', !live);
+  wrap.classList.toggle('speaking', state.speakers.has(id) && presence.micOn);
   paintAvatar($('#self-avatar'), id, !live);
   $('#self-hand').hidden = !presence.handRaised;
   $('#self-muted').hidden = presence.micOn;
@@ -511,10 +524,8 @@ function setLayout(layout) {
   state.layout = layout;
   writeStore(LAYOUT_KEY, layout);
   $('#call').classList.toggle('layout-speaker', layout === 'speaker');
-  const label = layout === 'speaker' ? 'Switch to grid view' : 'Switch to speaker view';
-  const button = $('#toggle-layout');
-  button.setAttribute('aria-label', label);
-  button.title = `${label} (L)`;
+  $('#layout-grid').setAttribute('aria-pressed', String(layout === 'grid'));
+  $('#layout-speaker').setAttribute('aria-pressed', String(layout === 'speaker'));
   renderTiles();
 }
 
@@ -574,12 +585,7 @@ function renderPeople() {
     const pinned = state.pins.includes(id);
     pin.append(icon(pinned ? 'pin-off' : 'pin', 'sm'));
     setToggle(pin, pinned, `${pinned ? 'Unpin' : 'Pin'} ${displayName(id)}`);
-    pin.onclick = () => {
-      state.pins = pinned ? state.pins.filter((p) => p !== id) : [...state.pins, id].slice(-VIDEO_SLOTS);
-      sendPrefs();
-      renderPeople();
-      renderTiles();
-    };
+    pin.onclick = () => togglePin(id);
     people.append(li);
   }
   const pages = Math.max(1, Math.ceil(ids.length / VIDEO_SLOTS));
@@ -798,13 +804,10 @@ async function join(event) {
     await connect(token, config.iceServers ?? []);
     state.roomId = room;
     $('#room-name').textContent = room;
-    $('#controls-room').textContent = room;
+    rememberRoom(room);
     document.title = `${room} · Mirror`;
-    const url = new URL(location.href);
-    url.searchParams.set('room', room);
-    url.hash = '';
-    history.replaceState(null, '', url);
     writeStore('mirrorName', name);
+    stopPresencePolling();
     syncMediaButtons();
     if (camera && !camera.enabled) send({ type: 'camera', on: false });
     if (mic && !mic.enabled) send({ type: 'mic', on: false });
@@ -815,7 +818,7 @@ async function join(event) {
     setSideOpen(window.matchMedia('(min-width: 1200px)').matches, 'people');
     renderPeople();
     renderTiles();
-    $('#home').hidden = true;
+    $('#views').hidden = true;
     $('#call').hidden = false;
     $('.skip').setAttribute('href', '#grid');
     layoutGrid();
@@ -903,9 +906,9 @@ async function connect(token, iceServers) {
     };
     ws.onclose = () => {
       if (state.participantId) {
+        const room = state.roomId;
         teardown();
-        showHome();
-        $('#join-error').textContent = 'You were disconnected from the server.';
+        showLeft(room, 'You were disconnected', 'The connection to the server dropped. Check your network, then rejoin.');
       }
     };
   });
@@ -1123,7 +1126,8 @@ function teardown() {
   $('#quality').dataset.level = '0';
   $('#recording').hidden = true;
   $('#toggle-record').hidden = true;
-  $('#self-wrap').classList.remove('camera-off');
+  $('#self-wrap').classList.remove('camera-off', 'speaking', 'featured');
+  $('#empty').hidden = true;
   $('#self-avatar').classList.remove('show');
   $('#self-hand').hidden = true;
   $('#self-reaction').hidden = true;
@@ -1245,12 +1249,13 @@ async function startPreview() {
       return;
     }
   }
-  const video = $('#preview');
-  video.srcObject = state.localStream;
+  for (const video of document.querySelectorAll('video.local-preview')) {
+    video.srcObject = state.localStream;
+    video.play().catch(() => {});
+  }
   const track = state.localStream.getVideoTracks()[0];
   track?.addEventListener('mute', renderPreview);
   track?.addEventListener('unmute', renderPreview);
-  video.play().catch(() => {});
   syncMediaButtons();
   renderPreview();
   startMeter(state.localStream);
@@ -1272,11 +1277,25 @@ function renderPreview() {
   label.textContent = name;
 }
 
-function showHome() {
-  $('#home').hidden = false;
+/** Releases the camera and mic outside the pre-join and settings pages. */
+function stopPreview() {
+  previewRequest++;
+  stopMeter();
+  state.localStream?.getTracks().forEach((t) => t.stop());
+  state.localStream = null;
+  for (const video of document.querySelectorAll('video.local-preview')) video.srcObject = null;
+  syncMediaButtons();
+}
+
+function showLeft(room, title, text) {
+  stopPreview();
   $('#call').hidden = true;
-  $('.skip').setAttribute('href', '#join-form');
-  void startPreview();
+  $('#views').hidden = false;
+  $('#left-title').textContent = title;
+  $('#left-text').textContent = text;
+  $('#rejoin').onclick = () => navigate(`/${room}`);
+  showView('left');
+  document.title = 'Mirror';
 }
 
 function setReactionsOpen(open) {
@@ -1293,9 +1312,8 @@ function toast(text) {
   }, 3200);
 }
 
-async function copyInvite() {
-  const url = new URL('/', location.origin);
-  url.searchParams.set('room', state.roomId ?? '');
+async function copyInvite(room = state.roomId) {
+  const url = new URL(`/${room ?? ''}`, location.origin);
   try {
     await navigator.clipboard.writeText(url.href);
     toast('Invite link copied');
@@ -1305,12 +1323,117 @@ async function copyInvite() {
 }
 
 function leave() {
+  const room = state.roomId;
+  const minutes = Math.max(1, Math.round((Date.now() - state.joinedAt) / 60_000));
   send({ type: 'leave' });
   teardown();
-  showHome();
+  showLeft(room, 'You left the meeting', `You were in ${room} for ${minutes} minute${minutes === 1 ? '' : 's'}.`);
 }
 
-// ---------- wiring ----------
+// ---------- recent rooms ----------
+
+const RECENT_KEY = 'mirrorRecentRooms';
+
+function rememberRoom(room) {
+  let list = [];
+  try {
+    list = JSON.parse(readStore(RECENT_KEY) || '[]');
+  } catch {
+    list = [];
+  }
+  if (!Array.isArray(list)) list = [];
+  list = [{ room, at: Date.now() }, ...list.filter((r) => r?.room !== room)].slice(0, 5);
+  writeStore(RECENT_KEY, JSON.stringify(list));
+}
+
+// ---------- pages ----------
+
+const ROOM_PATH = /^\/([A-Za-z0-9_-]{1,48})$/;
+const VIEWS = ['home', 'prejoin', 'settings', 'left'];
+let currentView = null;
+
+function showView(view) {
+  for (const name of VIEWS) $(`#view-${name}`).hidden = name !== view;
+  if (currentView !== view) window.scrollTo(0, 0);
+  currentView = view;
+  $('.skip').setAttribute('href', `#view-${view}`);
+  window.dispatchEvent(new CustomEvent('mirror:view', { detail: view }));
+}
+
+function navigate(path) {
+  if (path !== `${location.pathname}${location.hash}`) history.pushState(null, '', path);
+  route();
+}
+
+let presenceTimer = 0;
+
+function stopPresencePolling() {
+  clearInterval(presenceTimer);
+  presenceTimer = 0;
+}
+
+async function refreshPresence(room) {
+  const el = $('#prejoin-presence');
+  try {
+    const headers = {};
+    const key = readStore('mirrorApiKey');
+    if (key) headers.authorization = `Bearer ${key}`;
+    const res = await fetch(`/rooms/${encodeURIComponent(room)}`, { headers });
+    if (!res.ok) throw new Error(String(res.status));
+    const p = await res.json();
+    if ($('#join-room').value !== room) return;
+    const others = p.count - p.names.length;
+    const names = others > 0 ? `${p.names.join(', ')} and ${others} more` : p.names.join(' and ').replace(/ and (?=.* and )/g, ', ');
+    el.textContent =
+      p.count === 0 ? 'No one else is here yet' : `${names} ${p.count === 1 ? 'is' : 'are'} in this meeting`;
+    el.dataset.state = p.recording ? 'recording' : p.count ? 'live' : 'empty';
+  } catch {
+    el.textContent = '';
+    delete el.dataset.state;
+  }
+}
+
+function showPrejoin(room) {
+  $('#join-room').value = room;
+  $('#prejoin-code').textContent = room;
+  $('#join-error').textContent = '';
+  const nameInput = form.querySelector('input[name=name]');
+  if (!nameInput.value) nameInput.value = readStore('mirrorName');
+  document.title = `${room} · Mirror`;
+  showView('prejoin');
+  renderPreview();
+  void startPreview();
+  void refreshPresence(room);
+  stopPresencePolling();
+  presenceTimer = setInterval(() => void refreshPresence(room), 5000);
+  if (!nameInput.value) nameInput.focus();
+}
+
+function route() {
+  if (state.participantId) return;
+  const path = location.pathname;
+  const room = ROOM_PATH.exec(path)?.[1];
+  stopPresencePolling();
+  $('#views').hidden = false;
+  $('#call').hidden = true;
+  if (path === '/settings') {
+    document.title = 'Settings · Mirror';
+    showView('settings');
+    void startPreview();
+    if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
+    return;
+  }
+  if (room && room !== 'settings' && room !== 'admin') {
+    showPrejoin(room);
+    return;
+  }
+  if (path !== '/') history.replaceState(null, '', '/');
+  document.title = 'Mirror';
+  stopPreview();
+  showView('home');
+}
+
+// ---------- wiring ----------// ---------- wiring ----------
 
 form.addEventListener('submit', (event) => {
   previewRequest++;
@@ -1342,7 +1465,9 @@ $('#toggle-chat').onclick = () => togglePanel('chat');
 $('#close-side').onclick = () => setSideOpen(false);
 $('#tab-people').onclick = () => setSideOpen(true, 'people');
 $('#tab-chat').onclick = () => setSideOpen(true, 'chat', true);
-$('#toggle-layout').onclick = () => setLayout(state.layout === 'speaker' ? 'grid' : 'speaker');
+$('#layout-grid').onclick = () => setLayout('grid');
+$('#layout-speaker').onclick = () => setLayout('speaker');
+$('#empty-copy').onclick = () => void copyInvite();
 $('#copy-link').onclick = () => void copyInvite();
 $('#open-devices').onclick = () => {
   void refreshDevices();
@@ -1408,13 +1533,26 @@ document.addEventListener('keydown', (e) => {
   action();
 });
 
-const roomInput = form.querySelector('input[name=room]');
-const roomFromUrl = new URLSearchParams(location.search).get('room');
-if (roomFromUrl && /^[A-Za-z0-9_-]{1,48}$/.test(roomFromUrl)) roomInput.value = roomFromUrl;
+// Old invite links used ?room=; today a meeting lives at /<code>.
+const legacyRoom = new URLSearchParams(location.search).get('room');
+if (legacyRoom && /^[A-Za-z0-9_-]{1,48}$/.test(legacyRoom)) history.replaceState(null, '', `/${legacyRoom}`);
 const savedName = readStore('mirrorName');
 if (savedName) form.querySelector('input[name=name]').value = savedName;
 const savedApiKey = readStore('mirrorApiKey');
 if (savedApiKey) form.querySelector('input[name=apiKey]').value = savedApiKey;
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest?.('a[data-link]');
+  if (!link || event.defaultPrevented || event.button !== 0) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin) return;
+  event.preventDefault();
+  navigate(`${url.pathname}${url.hash}`);
+});
+window.addEventListener('popstate', () => route());
+window.addEventListener('mirror:navigate', (event) => navigate(event.detail));
+$('#prejoin-copy').onclick = () => void copyInvite($('#join-room').value);
 
 fetch('/config')
   .then((r) => r.json())
@@ -1426,8 +1564,7 @@ fetch('/config')
   .catch(() => {});
 
 syncMediaButtons();
-renderPreview();
-void startPreview();
+route();
 
 // Read-only hooks for scripts/e2e.ts.
 window.mirrorDebug = {

@@ -105,6 +105,14 @@ export class RoomManager {
     return sizes;
   }
 
+  /** Who is in a room, for the pre-join screen. Null when the room is not open. */
+  presence(roomId: string): { count: number; names: string[]; recording: boolean } | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+    const names = [...room.participants.values()].map((p) => p.name);
+    return { count: names.length, names: names.slice(0, 3), recording: room.record };
+  }
+
   projectedMbps(): number {
     return totalMbps(this.roomSizes().values(), this.config);
   }
@@ -155,6 +163,7 @@ export class RoomManager {
         emptyTimer: null,
       };
       this.rooms.set(roomId, room);
+      this.onActivity();
       return room;
     })();
     this.creating.set(roomId, create);
@@ -371,6 +380,9 @@ export class RoomManager {
     return session;
   }
 
+  /** Called when a room opens or closes, or a recording is staged, so the compose queue can react. */
+  onActivity: () => void = () => {};
+
   private async finalizeSession(room: Room, session: RecordingSession, tracks: RecordedTrack[]): Promise<void> {
     try {
       const manifest = await finalizeRoom({
@@ -382,8 +394,11 @@ export class RoomManager {
         endedAt: Date.now(),
         codec: room.codec,
         ffmpegPath: this.config.egress.ffmpegPath,
+        compose: this.config.egress.composeMode !== 'off',
       });
-      console.log(`[signaling] recording ${room.id} ready: ${manifest.files.length} file(s) in ${session.dir}`);
+      const queued = manifest.status === 'processing' ? '; room file queued' : '';
+      console.log(`[signaling] recording ${room.id}: ${manifest.files.length} person file(s) in ${session.dir}${queued}`);
+      this.onActivity();
     } catch (err) {
       console.error(`[signaling] finalize ${room.id} failed: ${(err as Error).message}`);
     }
@@ -423,6 +438,7 @@ export class RoomManager {
   private async endRoom(room: Room, workerDied = false): Promise<void> {
     if (this.rooms.get(room.id) !== room) return;
     this.rooms.delete(room.id);
+    this.onActivity();
     if (room.emptyTimer) clearTimeout(room.emptyTimer);
     for (const p of room.participants.values()) {
       this.participants.delete(p.id);

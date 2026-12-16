@@ -4,333 +4,348 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)" />
     <title>Mirror</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <script src="/theme.js"></script>
   </head>
   <body>
-    <a class="skip" href="#join-form">Skip to Content</a>
-    <div id="home">
-      <header class="home-bar">
-        <a class="logo" href="/" translate="no">
-          <span class="logo-mark" aria-hidden="true"
+    <a class="skip" href="#views">Skip to content</a>
+    <div id="views">
+      <header class="appbar">
+        <a class="brand" href="/" data-link translate="no">
+          <span class="brand-mark" aria-hidden="true"
             ><svg class="icon"><use href="/icons.svg#video" /></svg
           ></span>
           Mirror
         </a>
-        <div class="home-actions">
-          <span id="home-status" class="status-pill" data-state="checking" role="status">
-            <span class="dot" aria-hidden="true"></span>
-            <span class="status-text">Checking server…</span>
-          </span>
-          <button
-            type="button"
-            class="icon-btn theme-toggle"
-            aria-label="Theme: system"
-            title="Theme: system"
-          >
-            <svg class="icon when-system" aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
-            <svg class="icon when-light" aria-hidden="true"><use href="/icons.svg#sun" /></svg>
-            <svg class="icon when-dark" aria-hidden="true"><use href="/icons.svg#moon" /></svg>
-          </button>
-          <button
-            type="button"
-            id="open-server"
-            class="icon-btn"
-            aria-label="Server settings"
-            title="Server settings"
-            aria-haspopup="dialog"
-          >
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
-          </button>
-        </div>
+        <span class="spacer"></span>
+        <span class="appbar-clock" id="appbar-clock" aria-hidden="true"></span>
+        <a class="icon-btn" href="/settings" data-link aria-label="Settings" title="Settings">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
+        </a>
+        <a class="me-chip" href="/settings#profile" data-link title="Your profile" aria-label="Your profile">
+          <span class="person-avatar" id="me-avatar">?</span>
+        </a>
       </header>
 
-      <main class="lobby">
-        <section class="preview-card" aria-label="Camera and microphone check">
-          <div id="preview-wrap" class="preview camera-off">
-            <video id="preview" muted autoplay playsinline aria-hidden="true"></video>
-            <div class="avatar show" id="preview-avatar" aria-hidden="true"><span>?</span></div>
-            <span class="preview-name" id="preview-name" hidden></span>
-            <div class="preview-message" id="preview-message" hidden>
-              <svg class="icon lg" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
-              <p id="preview-text">Mirror needs your camera and microphone.</p>
-              <button type="button" id="preview-retry" class="btn btn-sm">
-                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
-                Try Again
+      <main id="view-home" class="view home" hidden>
+        <div class="hero">
+          <div class="hero-copy">
+            <h1>Video meetings for your team, on your own servers.</h1>
+            <p class="hero-lede">
+              Start a meeting in one click and share the link. No accounts, no installs, and
+              nothing leaves your infrastructure.
+            </p>
+            <div class="hero-actions">
+              <button type="button" id="new-meeting" class="btn btn-primary btn-xl">
+                <svg class="icon" aria-hidden="true"><use href="/icons.svg#video" /></svg>
+                New meeting
               </button>
+              <form id="code-form" class="code-form">
+                <div class="input-wrap">
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard" /></svg>
+                  <label for="code-input" class="visually-hidden">Meeting code or link</label>
+                  <input
+                    id="code-input"
+                    class="input input-xl"
+                    placeholder="Enter a code or link"
+                    autocomplete="off"
+                    spellcheck="false"
+                    enterkeyhint="go"
+                  />
+                </div>
+                <button type="submit" id="code-join" class="btn btn-ghost btn-xl" disabled>Join</button>
+              </form>
             </div>
-            <div class="preview-controls">
-              <button
-                type="button"
-                id="preview-mic"
-                class="icon-btn control mic-control"
-                aria-pressed="true"
-                aria-label="Unmute microphone"
-                title="Unmute microphone"
-                disabled
-              >
-                <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
-                <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#mic-off" /></svg>
-              </button>
-              <button
-                type="button"
-                id="preview-cam"
-                class="icon-btn control"
-                aria-pressed="true"
-                aria-label="Turn on camera"
-                title="Turn on camera"
-                disabled
-              >
-                <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#video" /></svg>
-                <svg class="icon when-off" aria-hidden="true">
-                  <use href="/icons.svg#video-off" />
-                </svg>
-              </button>
+            <p id="code-error" class="error" role="alert"></p>
+            <section class="recent" id="recent" aria-labelledby="recent-title" hidden>
+              <h2 id="recent-title">Recent meetings</h2>
+              <ul id="recent-list"></ul>
+            </section>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <div class="mock">
+              <div class="mock-bar">
+                <span class="mock-title"><b>#</b> weekly-sync</span>
+                <span class="mock-rec"><i></i>Recording</span>
+              </div>
+              <div class="mock-grid">
+                <div class="mock-tile t1"><span class="mock-face"></span><em>Ama</em></div>
+                <div class="mock-tile t2 speaking"><span class="mock-face"></span><em>Kwame</em></div>
+                <div class="mock-tile t3"><span class="mock-initials">EO</span><em>Efua</em></div>
+                <div class="mock-tile t4"><span class="mock-face"></span><em>Yaw</em></div>
+              </div>
+              <div class="mock-toolbar"><i></i><i></i><i class="sep"></i><i></i><i></i><i class="leave"></i></div>
+            </div>
+            <div class="mock-chat">
+              <b>Efua</b>
+              <span>Notes are in the doc, sharing now</span>
             </div>
           </div>
-          <div class="devices" aria-label="Devices">
-            <label class="device">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
-              <span class="visually-hidden">Microphone</span>
-              <select class="device-select" data-kind="audioinput"></select>
-              <span class="meter" aria-hidden="true"><span></span></span>
-            </label>
-            <label class="device">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#volume-2" /></svg>
-              <span class="visually-hidden">Speaker</span>
-              <select class="device-select" data-kind="audiooutput"></select>
-            </label>
-            <label class="device">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#video" /></svg>
-              <span class="visually-hidden">Camera</span>
-              <select class="device-select" data-kind="videoinput"></select>
-            </label>
-          </div>
-        </section>
+        </div>
+      </main>
 
-        <form id="join-form" class="join-card">
-          <h1>Join a meeting</h1>
-          <p class="lede">Start a new room, or enter the name of one that's already running.</p>
-          <div class="field">
-            <label for="join-name">Your name</label>
-            <div class="input-wrap">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#user" /></svg>
+      <main id="view-prejoin" class="view prejoin" hidden>
+        <div class="prejoin-grid">
+          <section class="media-card" aria-label="Camera and microphone check">
+            <div id="preview-wrap" class="preview camera-off">
+              <video id="preview" class="local-preview" muted autoplay playsinline aria-hidden="true"></video>
+              <div class="avatar show" id="preview-avatar" aria-hidden="true"><span>?</span></div>
+              <span class="preview-name" id="preview-name" hidden></span>
+              <div class="preview-message" id="preview-message" hidden>
+                <svg class="icon lg" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
+                <p id="preview-text">Mirror needs your camera and microphone.</p>
+                <button type="button" id="preview-retry" class="btn btn-sm">
+                  <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
+                  Try again
+                </button>
+              </div>
+              <div class="preview-controls">
+                <button
+                  type="button"
+                  id="preview-mic"
+                  class="round-btn mic-control"
+                  aria-pressed="true"
+                  aria-label="Unmute microphone"
+                  disabled
+                >
+                  <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
+                  <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#mic-off" /></svg>
+                </button>
+                <button
+                  type="button"
+                  id="preview-cam"
+                  class="round-btn"
+                  aria-pressed="true"
+                  aria-label="Turn on camera"
+                  disabled
+                >
+                  <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#video" /></svg>
+                  <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
+                </button>
+              </div>
+            </div>
+            <div class="devices" aria-label="Devices">
+              <label class="device">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
+                <span class="visually-hidden">Microphone</span>
+                <select class="device-select" data-kind="audioinput"></select>
+                <span class="meter" aria-hidden="true"><span></span></span>
+              </label>
+              <label class="device">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#volume-2" /></svg>
+                <span class="visually-hidden">Speaker</span>
+                <select class="device-select" data-kind="audiooutput"></select>
+              </label>
+              <label class="device">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#video" /></svg>
+                <span class="visually-hidden">Camera</span>
+                <select class="device-select" data-kind="videoinput"></select>
+              </label>
+            </div>
+          </section>
+
+          <form id="join-form" class="join">
+            <h1>Ready to join?</h1>
+            <div class="join-meta">
+              <span class="code-chip" id="prejoin-code" translate="no"></span>
+              <span class="presence" id="prejoin-presence" role="status"></span>
+            </div>
+            <input type="hidden" name="room" id="join-room" />
+            <div class="field">
+              <label for="join-name">Your name</label>
               <input
                 id="join-name"
-                class="input"
+                class="input input-lg"
                 name="name"
                 required
                 maxlength="64"
                 autocomplete="name"
                 enterkeyhint="go"
-                placeholder="Ada Lovelace"
+                placeholder="What should people call you?"
               />
             </div>
-          </div>
-          <div class="field">
-            <label for="join-room">Room</label>
-            <div class="input-row">
-              <div class="input-wrap">
-                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#hash" /></svg>
-                <input
-                  id="join-room"
-                  class="input"
-                  name="room"
-                  required
-                  maxlength="48"
-                  pattern="[A-Za-z0-9_\-]{1,48}"
-                  title="Letters, numbers, dashes, and underscores"
-                  autocomplete="off"
-                  spellcheck="false"
-                  enterkeyhint="next"
-                  placeholder="team-standup"
-                />
-              </div>
-              <button type="button" id="create-room" class="btn" title="Make up a new room name">
-                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#plus" /></svg>
-                New room
-              </button>
-            </div>
-          </div>
-          <div class="field" id="api-key-row" hidden>
-            <label for="join-api-key">API key</label>
-            <div class="input-wrap">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#key" /></svg>
+            <div class="field" id="api-key-row" hidden>
+              <label for="join-api-key">API key</label>
               <input
                 id="join-api-key"
-                class="input"
+                class="input input-lg"
                 name="apiKey"
                 type="password"
                 autocomplete="off"
                 spellcheck="false"
               />
             </div>
-          </div>
-          <button type="submit" id="join-button" class="btn btn-primary btn-block btn-lg">
-            <span id="join-label">Join now</span>
-          </button>
-          <p id="join-error" class="error" role="alert" tabindex="-1"></p>
-          <p class="fine-print">
-            Meetings aren't recorded unless someone in the call starts recording. Everyone sees a
-            <span class="rec-inline">Recording</span> badge while it's on.
-          </p>
-        </form>
+            <div class="join-actions">
+              <button type="submit" id="join-button" class="btn btn-primary btn-xl">
+                <span id="join-label">Join now</span>
+              </button>
+              <button type="button" id="prejoin-copy" class="btn btn-xl">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#link" /></svg>
+                Copy link
+              </button>
+            </div>
+            <p id="join-error" class="error" role="alert" tabindex="-1"></p>
+            <p class="fine-print">
+              Meetings aren't recorded unless someone in the call starts recording. Everyone is told
+              when it starts.
+            </p>
+          </form>
+        </div>
       </main>
 
-      <dialog id="server-drawer" class="drawer" aria-labelledby="drawer-title">
-        <div class="drawer-body">
-          <header class="drawer-head">
-            <h2 id="drawer-title">Server</h2>
-            <button
-              type="button"
-              id="close-server"
-              class="icon-btn"
-              aria-label="Close"
-              title="Close"
-            >
-              <svg class="icon" aria-hidden="true"><use href="/icons.svg#x" /></svg>
-            </button>
-          </header>
-          <nav id="home-nav" class="segmented" role="tablist" aria-label="Server">
-            <button
-              type="button"
-              id="tab-dashboard"
-              role="tab"
-              aria-selected="true"
-              aria-controls="panel-dashboard"
-            >
-              Overview
-            </button>
-            <button
-              type="button"
-              id="tab-setup"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-setup"
-              tabindex="-1"
-            >
-              Health
-            </button>
-            <button
-              type="button"
-              id="tab-settings"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-settings"
-              tabindex="-1"
-            >
-              Settings
-            </button>
+      <main id="view-settings" class="view settings" hidden>
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="Settings sections">
+            <h1>Settings</h1>
+            <a href="#profile">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#user" /></svg>Profile
+            </a>
+            <a href="#devices">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#video" /></svg>Audio and video
+            </a>
+            <a href="#appearance">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>Appearance
+            </a>
+            <a href="#server">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#server" /></svg>Server
+            </a>
           </nav>
-          <div class="drawer-content">
-            <section
-              id="panel-dashboard"
-              class="drawer-section"
-              role="tabpanel"
-              aria-labelledby="tab-dashboard"
-            >
-              <div class="stats" id="stats">
-                <p class="hint">Loading…</p>
+          <div class="settings-body">
+            <section id="profile" class="settings-section">
+              <header>
+                <h2>Profile</h2>
+                <p>How you appear to others. Saved in this browser only.</p>
+              </header>
+              <div class="settings-card">
+                <div class="row">
+                  <span class="person-avatar lg" id="profile-avatar">?</span>
+                  <div class="field grow">
+                    <label for="setting-name">Display name</label>
+                    <input
+                      id="setting-name"
+                      class="input"
+                      maxlength="64"
+                      autocomplete="name"
+                      placeholder="Ada Lovelace"
+                    />
+                  </div>
+                </div>
               </div>
-              <p id="stats-error" class="error" role="alert" tabindex="-1"></p>
-              <button type="button" id="refresh-stats" class="btn btn-sm">
-                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
-                Refresh
-              </button>
             </section>
 
-            <section
-              id="panel-setup"
-              class="drawer-section"
-              role="tabpanel"
-              aria-labelledby="tab-setup"
-              hidden
-            >
-              <p class="lede">
-                What this server can do right now. Addresses and keys live in the environment and
-                take effect after a restart.
-              </p>
-              <ul id="setup-checks" class="checks"></ul>
-            </section>
-
-            <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-              <form id="settings-form" class="drawer-section">
-                <div class="settings-group">
-                  <h3>This browser</h3>
-                  <div class="field">
-                    <label for="setting-name">Default name</label>
-                    <div class="input-wrap">
-                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#user" /></svg>
-                      <input
-                        id="setting-name"
-                        class="input"
-                        name="displayName"
-                        maxlength="64"
-                        autocomplete="name"
-                        placeholder="Ada Lovelace"
-                      />
-                    </div>
-                  </div>
-                  <div class="field">
-                    <label for="setting-api-key">API key</label>
-                    <div class="input-wrap">
-                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#key" /></svg>
-                      <input
-                        id="setting-api-key"
-                        class="input"
-                        type="password"
-                        autocomplete="off"
-                        spellcheck="false"
-                      />
-                    </div>
-                    <p class="hint">Only needed when the server was started with an API key.</p>
-                  </div>
+            <section id="devices" class="settings-section">
+              <header>
+                <h2>Audio and video</h2>
+                <p>Used for every meeting you join from this browser.</p>
+              </header>
+              <div class="settings-card devices-card">
+                <div class="mini-preview">
+                  <video id="settings-preview" class="local-preview" muted autoplay playsinline aria-hidden="true"></video>
                 </div>
-                <div class="settings-group">
-                  <h3>Recording</h3>
-                  <div class="field">
-                    <label for="setting-admin-key">Admin key</label>
-                    <div class="input-wrap">
-                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#shield" /></svg>
-                      <input
-                        id="setting-admin-key"
-                        class="input"
-                        type="password"
-                        autocomplete="off"
-                        spellcheck="false"
-                      />
-                    </div>
-                  </div>
-                  <label class="switch">
-                    <span class="switch-text">
-                      <strong>Allow recording</strong>
-                      <small>Participants can start and stop recording in their meetings. Recordings in progress keep going.</small>
-                    </span>
-                    <input id="record-new" type="checkbox" role="switch" disabled />
+                <div class="device-fields">
+                  <label class="field">
+                    <span class="field-label">Camera</span>
+                    <select class="input device-select" data-kind="videoinput"></select>
                   </label>
-                  <p id="settings-status" class="hint" role="status"></p>
+                  <label class="field">
+                    <span class="field-label">Microphone</span>
+                    <select class="input device-select" data-kind="audioinput"></select>
+                    <span class="meter wide" aria-hidden="true"><span></span></span>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Speaker</span>
+                    <select class="input device-select" data-kind="audiooutput"></select>
+                  </label>
                 </div>
-                <p id="settings-error" class="error" role="alert" tabindex="-1"></p>
+              </div>
+            </section>
+
+            <section id="appearance" class="settings-section">
+              <header>
+                <h2>Appearance</h2>
+                <p>Choose a theme, or follow your system.</p>
+              </header>
+              <div class="theme-cards" role="group" aria-label="Theme">
+                <button type="button" class="theme-card" data-theme-choice="system">
+                  <span class="theme-thumb system"><i></i><i></i></span>
+                  <span>System</span>
+                </button>
+                <button type="button" class="theme-card" data-theme-choice="light">
+                  <span class="theme-thumb light"><i></i><i></i></span>
+                  <span>Light</span>
+                </button>
+                <button type="button" class="theme-card" data-theme-choice="dark">
+                  <span class="theme-thumb dark"><i></i><i></i></span>
+                  <span>Dark</span>
+                </button>
+              </div>
+            </section>
+
+            <section id="server" class="settings-section">
+              <header>
+                <h2>Server</h2>
+                <p>Live activity and recording policy for this Mirror server.</p>
+              </header>
+              <div class="stats" id="stats"><p class="hint">Loading…</p></div>
+              <p id="stats-error" class="error" role="alert"></p>
+              <ul id="setup-checks" class="checks"></ul>
+              <form id="settings-form" class="settings-card stack">
+                <div class="field">
+                  <label for="setting-api-key">API key</label>
+                  <input id="setting-api-key" class="input" type="password" autocomplete="off" spellcheck="false" />
+                  <p class="hint">Only needed when the server was started with an API key.</p>
+                </div>
+                <div class="field">
+                  <label for="setting-admin-key">Admin key</label>
+                  <input id="setting-admin-key" class="input" type="password" autocomplete="off" spellcheck="false" />
+                  <p class="hint">Needed to change server settings from anywhere other than the server itself.</p>
+                </div>
+                <label class="switch">
+                  <span class="switch-text">
+                    <strong>Allow recording</strong>
+                    <small>Participants can start and stop recording in their meetings. Recordings in progress keep going.</small>
+                  </span>
+                  <input id="record-new" type="checkbox" role="switch" disabled />
+                </label>
+                <p id="settings-status" class="hint" role="status"></p>
+                <p id="settings-error" class="error" role="alert"></p>
               </form>
             </section>
           </div>
         </div>
-      </dialog>
+      </main>
+
+      <main id="view-left" class="view left" hidden>
+        <div class="left-card">
+          <span class="left-icon" aria-hidden="true">
+            <svg class="icon lg"><use href="/icons.svg#phone-off" /></svg>
+          </span>
+          <h1 id="left-title">You left the meeting</h1>
+          <p id="left-text"></p>
+          <div class="left-actions">
+            <button type="button" id="rejoin" class="btn btn-lg">Rejoin</button>
+            <a href="/" data-link class="btn btn-primary btn-lg">Return to home</a>
+          </div>
+        </div>
+      </main>
     </div>
 
     <main id="call" hidden>
       <header class="topbar">
-        <div class="room-title">
-          <h1 id="room-name" translate="no"></h1>
-          <span class="meta">
-            <span id="clock" class="clock" aria-label="Time in this meeting">00:00</span>
-            <span id="recording" class="rec-pill" hidden
-              ><span class="rec-dot" aria-hidden="true"></span>Recording</span
-            >
+        <div class="room-meta">
+          <span class="room-chip">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#hash" /></svg>
+            <h1 id="room-name" translate="no"></h1>
           </span>
+          <span class="sep" aria-hidden="true"></span>
+          <span id="clock" class="clock" aria-label="Time in this meeting">00:00</span>
+          <span id="recording" class="rec-badge" hidden
+            ><span class="rec-dot" aria-hidden="true"></span>Recording</span
+          >
         </div>
         <span class="spacer"></span>
         <span
@@ -343,18 +358,16 @@
         >
           <span></span><span></span><span></span><span></span>
         </span>
-        <button
-          type="button"
-          id="toggle-layout"
-          class="icon-btn"
-          aria-label="Switch to speaker view"
-          title="Switch to speaker view (L)"
-        >
-          <svg class="icon when-grid" aria-hidden="true"><use href="/icons.svg#speaker-view" /></svg>
-          <svg class="icon when-speaker" aria-hidden="true">
-            <use href="/icons.svg#layout-grid" />
-          </svg>
-        </button>
+        <div class="segmented compact" role="group" aria-label="Layout">
+          <button type="button" id="layout-grid" aria-pressed="true" title="Grid view (L)">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#layout-grid" /></svg>
+            <span class="seg-label">Grid</span>
+          </button>
+          <button type="button" id="layout-speaker" aria-pressed="false" title="Speaker view (L)">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#speaker-view" /></svg>
+            <span class="seg-label">Speaker</span>
+          </button>
+        </div>
         <button type="button" id="copy-link" class="btn btn-sm" title="Copy invite link">
           <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#link" /></svg>
           <span class="copy-link-text">Invite</span>
@@ -363,52 +376,44 @@
 
       <div class="stage">
         <div class="grid-wrap">
-          <section id="grid" aria-label="Video tiles"></section>
+          <section id="grid" aria-label="Video tiles">
+            <div class="tile self" id="self-wrap">
+              <video id="self" muted autoplay playsinline aria-label="Your camera"></video>
+              <div class="avatar" id="self-avatar" aria-hidden="true"><span></span></div>
+              <span class="hand-badge" id="self-hand" hidden aria-hidden="true">
+                <svg class="icon"><use href="/icons.svg#hand" /></svg>
+              </span>
+              <span class="reaction" id="self-reaction" hidden></span>
+              <span class="label" aria-hidden="true">
+                <svg class="icon xs mic-off-mark" id="self-muted" hidden><use href="/icons.svg#mic-off" /></svg>
+                <span class="name">You</span>
+              </span>
+            </div>
+          </section>
+          <div id="empty" class="banner" hidden>
+            <span class="banner-icon" aria-hidden="true">
+              <svg class="icon sm"><use href="/icons.svg#users" /></svg>
+            </span>
+            <span class="banner-text"><strong>You're the only one here.</strong> Share the link to bring people in.</span>
+            <button type="button" id="empty-copy" class="btn btn-sm btn-primary">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#link" /></svg>
+              Copy link
+            </button>
+          </div>
           <div class="pager" id="pager" hidden>
-            <button
-              type="button"
-              id="prev-page"
-              class="icon-btn sm"
-              aria-label="Previous page"
-              title="Previous page"
-            >
+            <button type="button" id="prev-page" class="icon-btn sm" aria-label="Previous page" title="Previous page">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#chevron-left" /></svg>
             </button>
             <span id="page-label">1 / 1</span>
-            <button
-              type="button"
-              id="next-page"
-              class="icon-btn sm"
-              aria-label="Next page"
-              title="Next page"
-            >
+            <button type="button" id="next-page" class="icon-btn sm" aria-label="Next page" title="Next page">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#chevron-right" /></svg>
             </button>
-          </div>
-          <div class="self-wrap" id="self-wrap">
-            <video id="self" muted autoplay playsinline aria-label="Your camera"></video>
-            <div class="avatar" id="self-avatar" aria-hidden="true"><span></span></div>
-            <span class="hand-badge" id="self-hand" hidden aria-hidden="true">
-              <svg class="icon"><use href="/icons.svg#hand" /></svg>
-            </span>
-            <span class="reaction" id="self-reaction" hidden></span>
-            <span class="self-label" aria-hidden="true">
-              <svg class="icon xs mic-off-mark" id="self-muted" hidden>
-                <use href="/icons.svg#mic-off" /></svg
-              >You
-            </span>
           </div>
         </div>
         <aside id="side" class="side" aria-label="Meeting panel">
           <div class="side-head">
             <nav class="segmented side-tabs" role="tablist" aria-label="Panel">
-              <button
-                type="button"
-                id="tab-people"
-                role="tab"
-                aria-selected="true"
-                aria-controls="panel-people"
-              >
+              <button type="button" id="tab-people" role="tab" aria-selected="true" aria-controls="panel-people">
                 People <span id="count" class="count"></span>
               </button>
               <button
@@ -422,46 +427,29 @@
                 Chat
               </button>
             </nav>
-            <button
-              type="button"
-              id="close-side"
-              class="icon-btn sm"
-              aria-label="Close panel"
-              title="Close"
-            >
+            <button type="button" id="close-side" class="icon-btn sm" aria-label="Close panel" title="Close">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#x" /></svg>
             </button>
           </div>
           <section id="panel-people" class="side-panel" role="tabpanel" aria-labelledby="tab-people">
             <ul id="people"></ul>
           </section>
-          <section
-            id="panel-chat"
-            class="side-panel chat"
-            role="tabpanel"
-            aria-labelledby="tab-chat"
-            hidden
-          >
+          <section id="panel-chat" class="side-panel chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
             <ol id="messages" class="messages" aria-live="polite"></ol>
-            <p class="chat-empty" id="chat-empty">
-              Messages are visible to everyone in the room and disappear when the meeting ends.
-            </p>
-            <form id="chat-form" class="chat-form">
+            <div class="chat-empty" id="chat-empty">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#message-square" /></svg>
+              <p>Messages go to everyone in the room and are gone when the meeting ends.</p>
+            </div>
+            <form id="chat-form" class="composer">
               <label for="chat-input" class="visually-hidden">Message</label>
               <textarea
                 id="chat-input"
-                class="input"
                 rows="1"
                 maxlength="2000"
-                placeholder="Send a message"
+                placeholder="Message everyone"
                 enterkeyhint="send"
               ></textarea>
-              <button
-                type="submit"
-                class="icon-btn send"
-                aria-label="Send message"
-                title="Send message"
-              >
+              <button type="submit" class="icon-btn sm send" aria-label="Send message" title="Send (Enter)">
                 <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#send" /></svg>
               </button>
             </form>
@@ -470,91 +458,96 @@
       </div>
 
       <div class="toasts">
-        <p id="notice" class="toast" role="status"></p>
+        <p id="notice" class="toast notice" role="status"></p>
         <p id="toast" class="toast" role="status"></p>
       </div>
 
       <footer class="controls">
-        <div class="controls-side controls-info">
-          <span class="controls-room" id="controls-room" translate="no"></span>
-        </div>
-        <div class="controls-group">
-          <button
-            type="button"
-            id="toggle-mic"
-            class="icon-btn control mic-control"
-            aria-pressed="false"
-            aria-label="Mute microphone"
-            title="Mute microphone (M)"
-          >
-            <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
-            <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#mic-off" /></svg>
-          </button>
-          <button
-            type="button"
-            id="toggle-cam"
-            class="icon-btn control"
-            aria-pressed="false"
-            aria-label="Turn off camera"
-            title="Turn off camera (V)"
-          >
-            <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#video" /></svg>
-            <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
-          </button>
-          <button
-            type="button"
-            id="raise-hand"
-            class="icon-btn control accent-when-pressed"
-            aria-pressed="false"
-            aria-label="Raise hand"
-            title="Raise hand (H)"
-          >
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#hand" /></svg>
-          </button>
-          <div class="reaction-wrap">
+        <div class="controls-side"></div>
+        <div class="controls-center">
+          <div class="toolbar" role="toolbar" aria-label="Meeting controls">
             <button
               type="button"
-              id="react-toggle"
-              class="icon-btn control"
-              aria-expanded="false"
-              aria-controls="reactions"
-              aria-label="Send a reaction"
-              title="Send a reaction"
+              id="toggle-mic"
+              class="tb mic-control"
+              aria-pressed="false"
+              aria-label="Mute microphone"
+              data-tip="Mute"
+              data-kbd="M"
             >
-              <svg class="icon" aria-hidden="true"><use href="/icons.svg#smile" /></svg>
+              <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#mic" /></svg>
+              <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#mic-off" /></svg>
             </button>
-            <div id="reactions" class="reactions" role="group" aria-label="Reactions" hidden>
-              <button type="button" data-emoji="👍" aria-label="Send thumbs up">👍</button>
-              <button type="button" data-emoji="👏" aria-label="Send clapping">👏</button>
-              <button type="button" data-emoji="❤️" aria-label="Send a heart">❤️</button>
-              <button type="button" data-emoji="😂" aria-label="Send laughing">😂</button>
-              <button type="button" data-emoji="🎉" aria-label="Send celebration">🎉</button>
-              <button type="button" data-emoji="👀" aria-label="Send eyes">👀</button>
+            <button
+              type="button"
+              id="toggle-cam"
+              class="tb"
+              aria-pressed="false"
+              aria-label="Turn off camera"
+              data-tip="Stop video"
+              data-kbd="V"
+            >
+              <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#video" /></svg>
+              <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
+            </button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button
+              type="button"
+              id="raise-hand"
+              class="tb accent-when-pressed"
+              aria-pressed="false"
+              aria-label="Raise hand"
+              data-tip="Raise hand"
+              data-kbd="H"
+            >
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#hand" /></svg>
+            </button>
+            <div class="reaction-wrap">
+              <button
+                type="button"
+                id="react-toggle"
+                class="tb"
+                aria-expanded="false"
+                aria-controls="reactions"
+                aria-label="Send a reaction"
+                data-tip="React"
+              >
+                <svg class="icon" aria-hidden="true"><use href="/icons.svg#smile" /></svg>
+              </button>
+              <div id="reactions" class="reactions" role="group" aria-label="Reactions" hidden>
+                <button type="button" data-emoji="👍" aria-label="Send thumbs up">👍</button>
+                <button type="button" data-emoji="👏" aria-label="Send clapping">👏</button>
+                <button type="button" data-emoji="❤️" aria-label="Send a heart">❤️</button>
+                <button type="button" data-emoji="😂" aria-label="Send laughing">😂</button>
+                <button type="button" data-emoji="🎉" aria-label="Send celebration">🎉</button>
+                <button type="button" data-emoji="👀" aria-label="Send eyes">👀</button>
+              </div>
             </div>
+            <button
+              type="button"
+              id="toggle-record"
+              class="tb rec-control"
+              aria-pressed="false"
+              aria-label="Start recording"
+              data-tip="Record"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-dot" /></svg>
+            </button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button
+              type="button"
+              id="open-devices"
+              class="tb"
+              aria-haspopup="dialog"
+              aria-label="Settings"
+              data-tip="Settings"
+            >
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
+            </button>
           </div>
-          <button
-            type="button"
-            id="toggle-record"
-            class="icon-btn control rec-control"
-            aria-pressed="false"
-            aria-label="Start recording"
-            title="Start recording"
-            hidden
-          >
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-dot" /></svg>
-          </button>
-          <button
-            type="button"
-            id="open-devices"
-            class="icon-btn control"
-            aria-haspopup="dialog"
-            aria-label="Audio and video settings"
-            title="Audio and video settings"
-          >
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
-          </button>
-          <button type="button" id="leave" class="btn btn-danger leave" title="Leave the meeting">
-            <svg class="icon" aria-hidden="true"><use href="/icons.svg#phone-off" /></svg>
+          <button type="button" id="leave" class="btn btn-danger leave">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#phone-off" /></svg>
             <span class="leave-text">Leave</span>
           </button>
         </div>
@@ -562,11 +555,12 @@
           <button
             type="button"
             id="toggle-people"
-            class="icon-btn control accent-when-pressed"
+            class="tb accent-when-pressed"
             aria-pressed="false"
             aria-controls="side"
             aria-label="Show people"
-            title="Show people (P)"
+            data-tip="People"
+            data-kbd="P"
           >
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#users" /></svg>
             <span id="count-badge" class="badge" aria-hidden="true"></span>
@@ -574,11 +568,12 @@
           <button
             type="button"
             id="toggle-chat"
-            class="icon-btn control accent-when-pressed"
+            class="tb accent-when-pressed"
             aria-pressed="false"
             aria-controls="side"
             aria-label="Show chat"
-            title="Show chat (C)"
+            data-tip="Chat"
+            data-kbd="C"
           >
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#message-square" /></svg>
             <span id="unread-badge" class="badge unread" aria-hidden="true" hidden></span>
@@ -586,10 +581,11 @@
           <button
             type="button"
             id="open-shortcuts"
-            class="icon-btn control"
+            class="tb"
             aria-haspopup="dialog"
             aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
+            data-tip="Shortcuts"
+            data-kbd="?"
           >
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard" /></svg>
           </button>
@@ -600,30 +596,41 @@
       <dialog id="devices-dialog" class="modal" aria-labelledby="devices-title">
         <form method="dialog" class="modal-body">
           <header class="modal-head">
-            <h2 id="devices-title">Audio and video</h2>
+            <h2 id="devices-title">Settings</h2>
             <button type="submit" class="icon-btn sm" aria-label="Close" title="Close">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#x" /></svg>
             </button>
           </header>
-          <label class="field">
-            <span class="field-label">Microphone</span>
-            <span class="select-wrap">
+          <section class="modal-section">
+            <h3>Audio and video</h3>
+            <label class="field">
+              <span class="field-label">Microphone</span>
               <select class="input device-select" data-kind="audioinput"></select>
-            </span>
-            <span class="meter wide" aria-hidden="true"><span></span></span>
-          </label>
-          <label class="field">
-            <span class="field-label">Speaker</span>
-            <span class="select-wrap">
+              <span class="meter wide" aria-hidden="true"><span></span></span>
+            </label>
+            <label class="field">
+              <span class="field-label">Speaker</span>
               <select class="input device-select" data-kind="audiooutput"></select>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field-label">Camera</span>
-            <span class="select-wrap">
+            </label>
+            <label class="field">
+              <span class="field-label">Camera</span>
               <select class="input device-select" data-kind="videoinput"></select>
-            </span>
-          </label>
+            </label>
+          </section>
+          <section class="modal-section">
+            <h3>Appearance</h3>
+            <div class="theme-switch wide" role="group" aria-label="Theme">
+              <button type="button" data-theme-choice="system">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#monitor" /></svg>System
+              </button>
+              <button type="button" data-theme-choice="light">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>Light
+              </button>
+              <button type="button" data-theme-choice="dark">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#moon" /></svg>Dark
+              </button>
+            </div>
+          </section>
         </form>
       </dialog>
 
@@ -636,18 +643,18 @@
             </button>
           </header>
           <dl class="shortcuts">
-            <div><dt><kbd>M</kbd></dt><dd>Mute or unmute microphone</dd></div>
-            <div><dt><kbd>V</kbd></dt><dd>Turn camera on or off</dd></div>
-            <div><dt><kbd>H</kbd></dt><dd>Raise or lower hand</dd></div>
-            <div><dt><kbd>L</kbd></dt><dd>Switch grid and speaker view</dd></div>
-            <div><dt><kbd>P</kbd></dt><dd>Show or hide people</dd></div>
-            <div><dt><kbd>C</kbd></dt><dd>Show or hide chat</dd></div>
-            <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
+            <div><dt>Mute or unmute</dt><dd><kbd>M</kbd></dd></div>
+            <div><dt>Camera on or off</dt><dd><kbd>V</kbd></dd></div>
+            <div><dt>Raise or lower hand</dt><dd><kbd>H</kbd></dd></div>
+            <div><dt>Grid or speaker view</dt><dd><kbd>L</kbd></dd></div>
+            <div><dt>People</dt><dd><kbd>P</kbd></dd></div>
+            <div><dt>Chat</dt><dd><kbd>C</kbd></dd></div>
+            <div><dt>This list</dt><dd><kbd>?</kbd></dd></div>
           </dl>
         </form>
       </dialog>
     </main>
-    <script type="module" src="/home.js"></script>
+    <script type="module" src="/pages.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

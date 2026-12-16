@@ -10,7 +10,8 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 - Light and dark themes that follow the operating system, with a manual toggle. The call view is always dark.
 - Recording is off when a meeting starts. Any participant can start or stop it from the call, and everyone sees a Recording badge and a notice while it runs.
 - Admin switch at `/admin` to allow or block recording on this server. The choice is saved in `data/settings.json`.
-- One recording per session, finalized when someone stops recording or the room ends: everyone's audio mixed, and every camera in one 16:9 grid (MP4 for VP9, WebM for VP8), plus `manifest.json`.
+- Recording costs almost no CPU during a call: the worker writes the packets it already has to disk. When a session stops, each person's audio and video is copied into their own WebM within seconds, with no re-encoding.
+- One room file per session, `room.mp4` (every camera in a 720p 16:9 grid at 15 fps, everyone's audio mixed), built later from a queue: one at a time, single-threaded, at the lowest CPU priority, and by default only while no meeting is live. See `RECORDING_COMPOSE` in [SETUP.md](SETUP.md).
 - VP9 preferred, VP8 if the room's first participant cannot send VP9.
 - A single tile keeps the full frame rate. Grid video is capped around 15 fps by dropping the top temporal layer, and under loss it drops further.
 
@@ -43,7 +44,7 @@ Open `http://127.0.0.1:7880`. `ANNOUNCED_IP` must be an address the browser can 
 - Subscribers are not sent sender reports, so players cannot use RTCP to line up audio and video.
 - There is no simulcast. Each publisher sends one encoded video stream.
 - A room lives on a single media worker. Workers do not share a room.
-- Recording produces one file for the room, not one file per participant. The picture is a 16:9 grid of every camera, in join order. The live page still shows at most 10 tiles and follows who is talking; the file keeps every camera. Audio in the file is everyone mixed.
+- The room file is a 16:9 grid of every camera, in join order. The live page still shows at most 10 tiles and follows who is talking; the file keeps every camera. Audio in the file is everyone mixed.
 - Each start-to-stop session is its own recording folder. Blocking recording in `/admin` does not stop a recording already running.
 
 ## License

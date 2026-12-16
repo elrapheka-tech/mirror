@@ -108,7 +108,10 @@ Joins are refused when the projected outbound rate would pass `CAPACITY_MBPS`. T
 | `CLEANUP_WATERMARK_GB` | `30` | Below this free space, upload runs immediately |
 | `CLEANUP_TIME` | `02:00` | Daily local time for the upload run, `HH:MM` |
 | `CLEANUP_MAX_MBPS` | `200` | Upload cap. The live call rate is subtracted from `CAPACITY_MBPS` first |
-| `FFMPEG_PATH` | `ffmpeg` | Composites the room's raw tracks into one MP4 or WebM: a camera grid and mixed audio |
+| `FFMPEG_PATH` | `ffmpeg` | Copies raw tracks into per-person WebM files and builds the room file |
+| `RECORDING_COMPOSE` | `idle` | When the room file (camera grid, mixed audio) is built: `idle` only while no meeting is live, pausing if one starts; `night` only inside the nightly window; `immediate` right away; `off` never, keeping only per-person files |
+| `COMPOSE_NIGHT_START` | `00:00` | Start of the nightly window for `RECORDING_COMPOSE=night`, `HH:MM` |
+| `COMPOSE_NIGHT_HOURS` | `6` | Length of the nightly window in hours |
 | `S3_ENDPOINT` | empty | Set for MinIO, R2, or any non-AWS endpoint |
 | `S3_REGION` | `us-east-1` | |
 | `S3_BUCKET` | empty | Upload stays off until this is set |

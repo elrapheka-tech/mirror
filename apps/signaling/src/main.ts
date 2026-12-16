@@ -15,6 +15,8 @@ import {
   recoverIncompleteRooms,
   runCleanup,
   startCleanupScheduler,
+  startComposeQueue,
+  type ComposeQueue,
 } from '@mirror/egress';
 
 import { loadConfig } from './config.ts';
@@ -27,6 +29,7 @@ const config = loadConfig();
 const settings = new SettingsStore(config.settingsFile, { recordingEnabled: config.recordingEnabled });
 const pool = new WorkerPool(config);
 const rooms = new RoomManager(config, pool, settings);
+let composeQueue: ComposeQueue | null = null;
 
 interface WorkerSample {
   stats: WorkerStats;
@@ -43,6 +46,7 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
 };
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -87,7 +91,9 @@ function currentTxMbps(): number {
 async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const aliases: Record<string, string> = { '/': '/index.html', '/admin': '/admin.html' };
-  const rel = aliases[url.pathname] ?? decodeURIComponent(url.pathname);
+  // App pages (/settings, /<meeting-code>) are routed in the browser; files always have an extension.
+  const page = ROOM_NAME.test(url.pathname.slice(1));
+  const rel = aliases[url.pathname] ?? (page ? '/index.html' : decodeURIComponent(url.pathname));
   const file = path.normalize(path.join(config.publicDir, rel));
   if (!file.startsWith(config.publicDir + path.sep)) {
     res.writeHead(403).end();
@@ -118,6 +124,13 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       sendJson(res, 200, { iceServers: config.iceServers, tokenRequiresApiKey: Boolean(config.apiKey) });
       return;
     }
+    const presence = /^\/rooms\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && presence) {
+      if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
+      const roomId = decodeURIComponent(presence[1]!);
+      if (!ROOM_NAME.test(roomId)) return sendJson(res, 400, { error: 'room must match [A-Za-z0-9_-]{1,48}' });
+      return sendJson(res, 200, rooms.presence(roomId) ?? { count: 0, names: [], recording: false });
+    }
     if (req.method === 'POST' && url.pathname === '/tokens') {
       if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
       const body = await readJson(req);
@@ -143,8 +156,13 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
     }
     if (req.method === 'GET' && url.pathname === '/stats') {
       if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
-      const free = await freeBytes(config.egress.recordingsDir).catch(() => null);
+      const [free, compose] = await Promise.all([
+        freeBytes(config.egress.recordingsDir).catch(() => null),
+        composeQueue?.status(),
+      ]);
       return sendJson(res, 200, {
+        recordingsProcessing: compose?.pending ?? 0,
+        composeMode: config.egress.composeMode,
         ...rooms.summary(),
         measuredTxMbps: Math.round(currentTxMbps() * 10) / 10,
         recordingsFreeGb: free === null ? null : Math.round(free / 1e8) / 10,
@@ -293,13 +311,35 @@ async function main(): Promise<void> {
   console.log(`[signaling] recording ${settings.get().recordingEnabled ? 'allowed' : 'turned off'}; participants start it`);
 
   await mkdir(config.egress.recordingsDir, { recursive: true });
-  const recovered = await recoverIncompleteRooms(config.egress.recordingsDir, config.egress.ffmpegPath);
+  const recovered = await recoverIncompleteRooms(
+    config.egress.recordingsDir,
+    config.egress.ffmpegPath,
+    config.egress.composeMode !== 'off',
+  );
   if (recovered > 0) console.log(`[signaling] recovered ${recovered} interrupted recording(s)`);
 
   await pool.start();
   console.log(
     `[signaling] ${pool.workers.length} media worker(s) on UDP ${config.mediaPortBase}-${config.mediaPortBase + pool.workers.length - 1}, announced as ${config.announcedIp}`,
   );
+
+  const egress = config.egress;
+  composeQueue = startComposeQueue({
+    dir: egress.recordingsDir,
+    ffmpegPath: egress.ffmpegPath,
+    mode: egress.composeMode,
+    nightStart: egress.composeNightStart,
+    nightHours: egress.composeNightHours,
+    liveRooms: () => rooms.summary().rooms,
+  });
+  rooms.onActivity = () => composeQueue?.kick();
+  const when = {
+    idle: 'while no meeting is live',
+    night: `between ${egress.composeNightStart} and ${egress.composeNightHours}h later`,
+    immediate: 'as soon as a recording stops',
+    off: 'never (person files only)',
+  }[egress.composeMode];
+  console.log(`[signaling] room files are built ${when}`);
 
   const server = http.createServer((req, res) => void handleHttp(req, res));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
@@ -339,6 +379,7 @@ async function main(): Promise<void> {
     console.log('[signaling] shutting down');
     clearInterval(statsTimer);
     scheduler?.stop();
+    await composeQueue?.stop();
     wss.close();
     server.close();
     await rooms.shutdown();

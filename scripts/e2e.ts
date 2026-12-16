@@ -76,10 +76,10 @@ try {
     const page = await context.newPage();
     page.on('pageerror', (e) => console.error(`[peer ${i}] page error: ${e.message}`));
     page.on('dialog', (dialog) => void dialog.accept());
-    await page.goto(base);
-    await page.fill('input[name=room]', 'e2e');
+    // A meeting lives at /<code>; that page is the pre-join screen.
+    await page.goto(`${base}/e2e`);
     await page.fill('input[name=name]', `peer${i}`);
-    await page.click('button[type=submit]');
+    await page.click('#join-button');
     await page.waitForSelector('#call:not([hidden])', { timeout: 15000 }).catch(async () => {
       fail(`peer ${i} did not join: ${await page.textContent('#join-error')}`);
     });
@@ -175,29 +175,31 @@ try {
   for (const page of pages) await page.click('#leave');
   console.log('all peers left; waiting for the room to end and the recording to finalize');
 
+  // Person files come first; the room file follows from the compose queue.
   const manifestPath = await waitFor(
-    'recording manifest.json',
+    'recording manifest.json with the room file',
     async () => {
       for (const d of await readdir(recordingsDir)) {
         const p = path.join(recordingsDir, d, 'manifest.json');
         try {
-          await readFile(p);
-          return p;
+          if (JSON.parse(await readFile(p, 'utf8')).status === 'ready') return p;
         } catch {
           /* not yet */
         }
       }
       return undefined;
     },
-    60000,
+    120000,
   );
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   console.log(`manifest: ${manifest.files.length} file(s), errors: ${JSON.stringify(manifest.errors)}`);
   if (manifest.status !== 'ready') fail(`manifest status ${manifest.status}`);
-  if (manifest.files.length !== 1) fail(`expected 1 room recording, got ${manifest.files.length}`);
-  if (!/^room\.(mp4|webm)$/.test(manifest.files[0].name)) {
-    fail(`expected room.mp4 or room.webm, got ${manifest.files[0].name}`);
+  const roomFiles = manifest.files.filter((f: { kind: string }) => f.kind !== 'person');
+  const personFiles = manifest.files.filter((f: { kind: string }) => f.kind === 'person');
+  if (roomFiles.length !== 1 || roomFiles[0].name !== 'room.mp4') {
+    fail(`expected one room.mp4, got ${JSON.stringify(roomFiles.map((f: { name: string }) => f.name))}`);
   }
+  if (personFiles.length !== PEERS) fail(`expected ${PEERS} person files, got ${personFiles.length}`);
   if (manifest.errors.length > 0) fail('finalize reported errors');
 
   const ffprobe = spawnSync('ffprobe', ['-version']);

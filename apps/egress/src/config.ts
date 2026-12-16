@@ -11,6 +11,8 @@ export interface S3Config {
   forcePathStyle: boolean;
 }
 
+export type ComposeMode = 'idle' | 'night' | 'immediate' | 'off';
+
 export interface EgressConfig {
   recordingsDir: string;
   recordingMinFreeBytes: number;
@@ -19,6 +21,10 @@ export interface EgressConfig {
   cleanupTime: string;
   cleanupMaxMbps: number;
   ffmpegPath: string;
+  /** When room files are built from the per-person files. See compose-queue.ts. */
+  composeMode: ComposeMode;
+  composeNightStart: string;
+  composeNightHours: number;
   /** null when S3_BUCKET is unset: recordings stay on disk. */
   s3: S3Config | null;
 }
@@ -38,6 +44,16 @@ export function loadEgressConfig(env: NodeJS.ProcessEnv = process.env): EgressCo
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(cleanupTime)) {
     throw new Error(`CLEANUP_TIME must be HH:MM (24h), got "${cleanupTime}"`);
   }
+  const composeMode = (env.RECORDING_COMPOSE || 'idle').toLowerCase() as ComposeMode;
+  if (!['idle', 'night', 'immediate', 'off'].includes(composeMode)) {
+    throw new Error(`RECORDING_COMPOSE must be idle, night, immediate, or off, got "${env.RECORDING_COMPOSE}"`);
+  }
+  const composeNightStart = env.COMPOSE_NIGHT_START || '00:00';
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(composeNightStart)) {
+    throw new Error(`COMPOSE_NIGHT_START must be HH:MM (24h), got "${composeNightStart}"`);
+  }
+  const composeNightHours = num(env, 'COMPOSE_NIGHT_HOURS', 6);
+  if (composeNightHours <= 0 || composeNightHours > 24) throw new Error('COMPOSE_NIGHT_HOURS must be between 0 and 24');
   let s3: S3Config | null = null;
   if (env.S3_BUCKET) {
     if (!env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY) {
@@ -62,6 +78,9 @@ export function loadEgressConfig(env: NodeJS.ProcessEnv = process.env): EgressCo
     cleanupTime,
     cleanupMaxMbps: num(env, 'CLEANUP_MAX_MBPS', 200),
     ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
+    composeMode,
+    composeNightStart,
+    composeNightHours,
     s3,
   };
 }

@@ -7,3 +7,6 @@ Licensed under the Apache License, Version 2.0.
 The web client icons (apps/web/public/icons.svg, apps/web/public/favicon.svg)
 are from Lucide (https://lucide.dev), Copyright (c) Lucide Contributors,
 licensed under the ISC License.
+
+Inter font (apps/web/public/fonts/inter-var.woff2), copyright 2016 The Inter Project Authors
+(https://github.com/rsms/inter), licensed under the SIL Open Font License 1.1.

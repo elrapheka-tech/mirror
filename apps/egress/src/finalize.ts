@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-// Turns a room's raw IVF/Ogg copy-out into one playable file plus manifest.json.
-// The worker stays a forwarder. Mixing audio and building the camera grid cannot be a
-// stream copy, so ffmpeg decodes the copy-out, composites, and encodes here.
-import { spawn } from 'node:child_process';
+// Recording post-processing, in two stages so live calls never wait on an encoder.
+//
+// 1. finalizeRoom, when a session stops: stream-copy each participant's raw IVF/Ogg into one
+//    WebM per person. No decoding, about a second of CPU, and the raw copy-out is removed.
+// 2. composeRoom, later and from a queue: decode the per-person files, lay the cameras out in
+//    a grid, mix the audio, and encode one H.264 room.mp4. This is the expensive part, so it
+//    runs single-threaded at the lowest priority and can be paused while meetings are live.
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -12,12 +16,16 @@ import type { RecordedTrack, VideoCodec } from '@mirror/protocol';
 
 export interface ManifestFile {
   name: string;
-  /** Empty for the room file. Older manifests used a participant id here. */
+  /** The participant for a "person" file; empty for the room file. */
   participantId: string;
-  /** "av" / "audio" / "video" describe the one room file. "raw" is an older unmuxed source. */
-  kind: 'av' | 'audio' | 'video' | 'raw';
+  /** "person" is one participant's own audio and video. "av" / "audio" / "video" describe the room file. "raw" is an older unmuxed source. */
+  kind: 'person' | 'av' | 'audio' | 'video' | 'raw';
   bytes: number;
   sha256: string;
+  /** Person files: when this participant's media starts, relative to the session start. */
+  offsetMs?: number;
+  hasVideo?: boolean;
+  hasAudio?: boolean;
 }
 
 export interface Manifest {
@@ -26,7 +34,8 @@ export interface Manifest {
   startedAt: number;
   endedAt: number;
   codec: VideoCodec;
-  status: 'ready' | 'uploading' | 'uploaded';
+  /** "processing" means person files are ready and the room file is queued. */
+  status: 'processing' | 'ready' | 'uploading' | 'uploaded';
   participants: Record<string, { name: string; identity: string }>;
   files: ManifestFile[];
   errors: string[];
@@ -42,17 +51,19 @@ export interface FinalizeInput {
   endedAt: number;
   codec: VideoCodec;
   ffmpegPath: string;
+  /** Queue a room file after the person files. False keeps only the person files. */
+  compose: boolean;
 }
 
 export const MANIFEST = 'manifest.json';
+export const ROOM_FILE_NAME = 'room.mp4';
 
-/** Room-page tiles are 16:9. Two or more cameras use this cell; one camera fills a 720p frame. */
+/** Grid cells are 16:9 like the room page. One camera fills the frame; the grid never exceeds 720p. */
 const CELL_W = 640;
 const CELL_H = 360;
-const SOLO_W = 1280;
-const SOLO_H = 720;
-const MAX_W = 1920;
-const MAX_H = 1080;
+const MAX_W = 1280;
+const MAX_H = 720;
+const ROOM_FPS = 15;
 
 export async function readManifest(dir: string): Promise<Manifest | null> {
   try {
@@ -75,23 +86,30 @@ export async function sha256File(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
-function runFfmpeg(ffmpegPath: string, args: string[]): Promise<void> {
-  // nice keeps the encode from competing with the media workers for CPU.
+interface FfmpegRun {
+  proc: ChildProcess;
+  done: Promise<void>;
+}
+
+/** Runs ffmpeg under nice so it yields the CPU to the media workers. */
+function spawnFfmpeg(ffmpegPath: string, args: string[], niceness: number): FfmpegRun {
   const useNice = process.platform !== 'win32';
   const cmd = useNice ? 'nice' : ffmpegPath;
-  const full = useNice ? ['-n', '10', ffmpegPath, ...args] : args;
-  return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, full, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const full = useNice ? ['-n', String(niceness), ffmpegPath, ...args] : args;
+  const proc = spawn(cmd, full, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const done = new Promise<void>((resolve, reject) => {
     let stderr = '';
-    proc.stderr.on('data', (d: Buffer) => {
+    proc.stderr!.on('data', (d: Buffer) => {
       stderr = (stderr + d.toString()).slice(-4000);
     });
     proc.on('error', (err) => reject(new Error(`could not run ${ffmpegPath}: ${err.message}`)));
-    proc.on('exit', (code) => {
+    proc.on('exit', (code, signal) => {
       if (code === 0) resolve();
+      else if (signal) reject(new Error(`ffmpeg stopped by ${signal}`));
       else reject(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-3).join(' | ')}`));
     });
   });
+  return { proc, done };
 }
 
 function probeDurationMs(ffmpegPath: string, file: string): Promise<number> {
@@ -136,7 +154,7 @@ function even(n: number): number {
 
 /** Row-major 16:9 grid, the same tile shape the room page uses. */
 function gridShape(count: number): { cols: number; rows: number; cellW: number; cellH: number } {
-  if (count <= 1) return { cols: 1, rows: 1, cellW: SOLO_W, cellH: SOLO_H };
+  if (count <= 1) return { cols: 1, rows: 1, cellW: MAX_W, cellH: MAX_H };
   const cols = Math.ceil(Math.sqrt(count));
   const rows = Math.ceil(count / cols);
   let cellW = CELL_W;
@@ -173,15 +191,31 @@ function groupTracks(tracks: RecordedTrack[]): Piece[] {
     piece[t.kind] = t;
   }
   return [...map.values()].sort((a, b) => {
-    const ta = Math.min(a.audio?.startedAtMs ?? Infinity, a.video?.startedAtMs ?? Infinity);
-    const tb = Math.min(b.audio?.startedAtMs ?? Infinity, b.video?.startedAtMs ?? Infinity);
+    const ta = pieceStart(a);
+    const tb = pieceStart(b);
     if (ta !== tb) return ta - tb;
     return a.participantId < b.participantId ? -1 : a.participantId > b.participantId ? 1 : 0;
   });
 }
 
-function videoBitrateK(width: number, height: number): number {
-  return Math.max(400, Math.min(4000, Math.round((width * height) / 1000)));
+function pieceStart(p: Piece): number {
+  return Math.min(p.audio?.startedAtMs ?? Infinity, p.video?.startedAtMs ?? Infinity);
+}
+
+/** "Ama Mensah" -> "ama-mensah.webm", made unique within the session. */
+function personFileName(name: string | undefined, participantId: string, used: Set<string>): string {
+  const slug =
+    (name ?? '')
+      .normalize('NFKD')
+      .replace(/[^\w\s-]/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_]+/g, '-')
+      .slice(0, 40) || participantId;
+  let file = `${slug}.webm`;
+  for (let n = 2; used.has(file); n++) file = `${slug}-${n}.webm`;
+  used.add(file);
+  return file;
 }
 
 interface TimedInput {
@@ -202,10 +236,11 @@ function buildFilter(
     const label = videos.length === 1 ? 'vout' : `v${i}`;
     vlabels.push(label);
     const tail = Math.max(0, roomMs - v.offsetMs - v.durationMs);
+    // Lower the frame rate first so every later filter handles half the frames.
     // Cover-crop matches the room page (object-fit: cover) inside a 16:9 cell.
     chains.push(
-      `[${v.index}:v]scale=${shape.cellW}:${shape.cellH}:force_original_aspect_ratio=increase,` +
-        `crop=${shape.cellW}:${shape.cellH},setsar=1,fps=30,setpts=PTS-STARTPTS,format=yuv420p,` +
+      `[${v.index}:v]fps=${ROOM_FPS},scale=${shape.cellW}:${shape.cellH}:force_original_aspect_ratio=increase,` +
+        `crop=${shape.cellW}:${shape.cellH},setsar=1,setpts=PTS-STARTPTS,format=yuv420p,` +
         `tpad=start_duration=${sec(v.offsetMs)}:stop_duration=${sec(tail)}:start_mode=add:stop_mode=add:color=black[${label}]`,
     );
   });
@@ -238,137 +273,174 @@ function buildFilter(
   return chains.join(';');
 }
 
-function encodeArgs(container: 'mp4' | 'webm', hasVideo: boolean, hasAudio: boolean, bitrateK: number): string[] {
-  const args: string[] = [];
-  if (hasVideo && container === 'mp4') {
-    args.push(
-      '-c:v',
-      'libvpx-vp9',
-      '-b:v',
-      `${bitrateK}k`,
-      '-deadline',
-      'realtime',
-      '-cpu-used',
-      '6',
-      '-threads',
-      '2',
-      '-pix_fmt',
-      'yuv420p',
-    );
-  } else if (hasVideo) {
-    args.push(
-      '-c:v',
-      'libvpx',
-      '-b:v',
-      `${bitrateK}k`,
-      '-deadline',
-      'realtime',
-      '-cpu-used',
-      '6',
-      '-threads',
-      '2',
-      '-pix_fmt',
-      'yuv420p',
-      '-auto-alt-ref',
-      '0',
-    );
-  }
-  if (hasAudio && container === 'mp4') args.push('-c:a', 'aac', '-b:a', '128k');
-  else if (hasAudio) args.push('-c:a', 'libopus', '-b:a', '96k');
-  if (container === 'mp4') args.push('-movflags', '+faststart');
-  return args;
-}
-
+/**
+ * Stage 1: one WebM per participant by stream copy. Writes the manifest before deleting the
+ * raw copy-out, so a crash in between just repeats this step on the next start.
+ */
 export async function finalizeRoom(input: FinalizeInput): Promise<Manifest> {
   const usable: RecordedTrack[] = [];
   for (const t of input.tracks) {
     if (await nonEmpty(t.path)) usable.push(t);
   }
-
-  const container = input.codec === 'vp9' ? 'mp4' : 'webm';
-  const base: Omit<Manifest, 'files' | 'errors'> = {
+  const base: Omit<Manifest, 'files' | 'errors' | 'status'> = {
     version: 1,
     roomId: input.roomId,
     startedAt: input.startedAt,
     endedAt: input.endedAt,
     codec: input.codec,
-    status: 'ready',
     participants: input.roster,
   };
 
-  if (usable.length === 0) {
-    await Promise.all(input.tracks.map((t) => rm(t.path, { force: true })));
-    const manifest: Manifest = { ...base, files: [], errors: [] };
-    await writeManifest(input.dir, manifest);
-    return manifest;
-  }
-
+  const files: ManifestFile[] = [];
+  const errors: string[] = [];
+  const copied: RecordedTrack[] = [];
   const pieces = groupTracks(usable);
-  const t0 = Math.min(...usable.map((t) => t.startedAtMs));
-  const durations = new Map<string, number>();
-  await Promise.all(
-    usable.map(async (t) => {
-      durations.set(t.path, await probeDurationMs(input.ffmpegPath, t.path));
-    }),
-  );
-
-  const inputs: string[] = [];
-  const videos: TimedInput[] = [];
-  const audios: TimedInput[] = [];
+  const t0 = pieces.length ? Math.min(...pieces.map(pieceStart)) : 0;
+  const used = new Set<string>();
   for (const piece of pieces) {
+    const name = personFileName(input.roster[piece.participantId]?.name, piece.participantId, used);
+    const start = pieceStart(piece);
+    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+    const maps: string[] = [];
+    let index = 0;
+    // Audio and video began at different moments; shift each so they line up in the file.
     if (piece.video) {
-      const offsetMs = Math.max(0, Math.round(piece.video.startedAtMs - t0));
-      videos.push({
-        index: inputs.length,
-        offsetMs,
-        durationMs: durations.get(piece.video.path) ?? 0,
-      });
-      inputs.push(piece.video.path);
+      args.push('-itsoffset', sec(piece.video.startedAtMs - start), '-i', piece.video.path);
+      maps.push('-map', `${index++}:v`);
     }
     if (piece.audio) {
-      const offsetMs = Math.max(0, Math.round(piece.audio.startedAtMs - t0));
-      audios.push({
-        index: inputs.length,
-        offsetMs,
-        durationMs: durations.get(piece.audio.path) ?? 0,
-      });
-      inputs.push(piece.audio.path);
+      args.push('-itsoffset', sec(piece.audio.startedAtMs - start), '-i', piece.audio.path);
+      maps.push('-map', `${index++}:a`);
+    }
+    args.push(...maps, '-c', 'copy', path.join(input.dir, name));
+    try {
+      await spawnFfmpeg(input.ffmpegPath, args, 10).done;
+      const file = await describe(input.dir, name, piece.participantId, 'person');
+      files.push({ ...file, offsetMs: start - t0, hasVideo: Boolean(piece.video), hasAudio: Boolean(piece.audio) });
+      copied.push(...[piece.video, piece.audio].filter((t): t is RecordedTrack => Boolean(t)));
+    } catch (err) {
+      errors.push(`${piece.participantId}: ${(err as Error).message}`);
     }
   }
-
-  let roomMs = 0;
-  for (const item of [...videos, ...audios]) roomMs = Math.max(roomMs, item.offsetMs + item.durationMs);
-  if (roomMs <= 0) roomMs = Math.max(1000, input.endedAt - input.startedAt);
-
-  const shape = gridShape(videos.length);
-  const width = shape.cols * shape.cellW;
-  const height = Math.ceil(videos.length / shape.cols) * shape.cellH;
-  const filter = buildFilter(videos, audios, shape, roomMs);
-  const outName = `room.${container}`;
-  const out = path.join(input.dir, outName);
-  const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-  for (const file of inputs) args.push('-i', file);
-  args.push('-filter_complex', filter);
-  if (videos.length > 0) args.push('-map', '[vout]');
-  if (audios.length > 0) args.push('-map', '[aout]');
-  args.push(...encodeArgs(container, videos.length > 0, audios.length > 0, videoBitrateK(width, height)), out);
-
-  try {
-    await runFfmpeg(input.ffmpegPath, args);
-    if (!(await nonEmpty(out))) throw new Error('ffmpeg wrote an empty room file');
-  } catch (err) {
-    await rm(out, { force: true });
-    // Leave the copy-out files in place and do not write a manifest, so the next
-    // start can retry. They are not the room result.
-    throw new Error(`room compose failed: ${(err as Error).message}`);
+  if (pieces.length > 0 && files.length === 0) {
+    // Nothing usable yet: keep the copy-out and write no manifest, so the next start retries.
+    throw new Error(`could not copy any track: ${errors.join('; ')}`);
   }
 
-  const kind: ManifestFile['kind'] = videos.length && audios.length ? 'av' : videos.length ? 'video' : 'audio';
-  const file = await describe(input.dir, outName, '', kind);
-  await Promise.all(input.tracks.map((t) => rm(t.path, { force: true })));
-  const manifest: Manifest = { ...base, files: [file], errors: [] };
+  const status = input.compose && files.length > 0 ? 'processing' : 'ready';
+  const manifest: Manifest = { ...base, status, files, errors };
   await writeManifest(input.dir, manifest);
+  // Copied and empty tracks go. Tracks whose copy failed stay on disk for inspection.
+  const copiedPaths = new Set(copied.map((t) => t.path));
+  const failed = new Set(errors.length ? pieces.map((p) => p.participantId) : []);
+  for (const f of files) failed.delete(f.participantId);
+  await Promise.all(
+    input.tracks
+      .filter((t) => copiedPaths.has(t.path) || !failed.has(t.participantId))
+      .map((t) => rm(t.path, { force: true })),
+  );
   return manifest;
+}
+
+export interface ComposeJob {
+  dir: string;
+  done: Promise<Manifest>;
+  /** SIGSTOP / SIGCONT: the encode keeps its memory but takes no CPU while paused. */
+  pause(): void;
+  resume(): void;
+  readonly paused: boolean;
+  /** Stops the encode and leaves the manifest at "processing", so it runs again later. */
+  cancel(): void;
+}
+
+/**
+ * Stage 2: build room.mp4 from the person files. One thread, lowest priority, 720p at 15 fps,
+ * H.264 veryfast. On failure the person files remain the result and the error is recorded.
+ */
+export function composeRoom(dir: string, ffmpegPath: string): ComposeJob {
+  let run: FfmpegRun | null = null;
+  let paused = false;
+  let cancelled = false;
+  const out = path.join(dir, ROOM_FILE_NAME);
+
+  const done = (async (): Promise<Manifest> => {
+    const manifest = await readManifest(dir);
+    if (!manifest) throw new Error(`no manifest in ${dir}`);
+    const people = manifest.files.filter((f) => f.kind === 'person');
+    const durations = await Promise.all(people.map((f) => probeDurationMs(ffmpegPath, path.join(dir, f.name))));
+
+    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+    const videos: TimedInput[] = [];
+    const audios: TimedInput[] = [];
+    people.forEach((f, index) => {
+      // One decoder thread per input: ten multi-threaded decoders would take every core.
+      args.push('-threads', '1', '-i', path.join(dir, f.name));
+      const timed = { index, offsetMs: f.offsetMs ?? 0, durationMs: durations[index] ?? 0 };
+      if (f.hasVideo) videos.push(timed);
+      if (f.hasAudio) audios.push(timed);
+    });
+    let roomMs = 0;
+    for (const item of [...videos, ...audios]) roomMs = Math.max(roomMs, item.offsetMs + item.durationMs);
+    if (roomMs <= 0) roomMs = Math.max(1000, manifest.endedAt - manifest.startedAt);
+
+    const shape = gridShape(videos.length);
+    args.push('-filter_complex', buildFilter(videos, audios, shape, roomMs), '-filter_complex_threads', '1');
+    if (videos.length) {
+      args.push('-map', '[vout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-threads', '1');
+      args.push('-pix_fmt', 'yuv420p', '-r', String(ROOM_FPS));
+    }
+    if (audios.length) args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '96k');
+    args.push('-movflags', '+faststart', out);
+
+    try {
+      run = spawnFfmpeg(ffmpegPath, args, 19);
+      if (paused) run.proc.kill('SIGSTOP');
+      await run.done;
+      if (!(await nonEmpty(out))) throw new Error('ffmpeg wrote an empty room file');
+    } catch (err) {
+      await rm(out, { force: true });
+      if (cancelled) throw new Error('compose cancelled');
+      const failed: Manifest = {
+        ...manifest,
+        status: 'ready',
+        errors: [...manifest.errors, `room file: ${(err as Error).message}`],
+      };
+      await writeManifest(dir, failed);
+      return failed;
+    }
+    const kind: ManifestFile['kind'] = videos.length && audios.length ? 'av' : videos.length ? 'video' : 'audio';
+    const room = await describe(dir, ROOM_FILE_NAME, '', kind);
+    const ready: Manifest = {
+      ...manifest,
+      status: 'ready',
+      files: [room, ...manifest.files.filter((f) => f.name !== ROOM_FILE_NAME)],
+    };
+    await writeManifest(dir, ready);
+    return ready;
+  })();
+
+  return {
+    dir,
+    done,
+    get paused() {
+      return paused;
+    },
+    pause() {
+      if (paused) return;
+      paused = true;
+      run?.proc.kill('SIGSTOP');
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      run?.proc.kill('SIGCONT');
+    },
+    cancel() {
+      cancelled = true;
+      if (paused) run?.proc.kill('SIGCONT');
+      run?.proc.kill('SIGTERM');
+    },
+  };
 }
 
 async function ivfCodec(file: string): Promise<VideoCodec> {
@@ -387,9 +459,10 @@ const ROOM_FILE = /^room\.(mp4|webm)$/;
 /**
  * Finalizes recording directories left without a manifest (server crash or worker exit).
  * Raw IVF/Ogg are streamable, so everything written before the crash is recoverable.
+ * Directories left at "processing" need nothing here: the compose queue picks them up.
  * Must run before workers start so no live room is touched.
  */
-export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: string): Promise<number> {
+export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: string, compose: boolean): Promise<number> {
   let entries;
   try {
     entries = await readdir(recordingsDir, { withFileTypes: true });
@@ -431,7 +504,7 @@ export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: 
         await rm(dir, { recursive: true, force: true });
         continue;
       }
-      // Compose finished and the copy-out was removed, but the manifest write did not.
+      // An older single-stage compose finished but the manifest write did not.
       const info = await stat(path.join(dir, roomName));
       const file = await describe(dir, roomName, '', 'av');
       await writeManifest(dir, {
@@ -458,11 +531,11 @@ export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: 
         endedAt: endedAt || Date.now(),
         codec,
         ffmpegPath,
+        compose,
       });
       recovered++;
     } catch (err) {
       // Copy-out stays on disk with no manifest, so a later start can try again.
-      // It is not listed as the room result.
       console.error(`[egress] could not finalize ${entry.name}: ${(err as Error).message}`);
     }
   }

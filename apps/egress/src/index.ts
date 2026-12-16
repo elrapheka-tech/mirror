@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// Purpose: recording lifecycle after a room ends: one mixed room file, then upload and delete.
-export { loadEgressConfig, type EgressConfig, type S3Config } from './config.ts';
+// Purpose: recording lifecycle after a session stops: per-person files, a queued room file, then upload and delete.
+export { loadEgressConfig, type ComposeMode, type EgressConfig, type S3Config } from './config.ts';
+export { inWindow, startComposeQueue, type ComposeQueue, type ComposeQueueOptions } from './compose-queue.ts';
 export { freeBytes } from './disk.ts';
 export {
+  composeRoom,
   finalizeRoom,
   recoverIncompleteRooms,
   readManifest,
   writeManifest,
+  type ComposeJob,
   type FinalizeInput,
   type Manifest,
   type ManifestFile,
