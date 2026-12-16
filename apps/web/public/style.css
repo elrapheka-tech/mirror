@@ -1518,6 +1518,64 @@ select.input {
   font-size: 12.5px;
 }
 
+/* AI settings card */
+.card-title {
+  display: flex;
+  gap: 12px;
+}
+.card-title strong {
+  font-weight: 600;
+}
+.card-title .hint {
+  margin-top: 2px;
+}
+.card-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ai-fields {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ai-fields:disabled {
+  opacity: 0.55;
+}
+.ai-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.3fr 0.6fr;
+  gap: 10px;
+}
+.ai-row .field.wide {
+  grid-column: span 2;
+}
+.ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#ai-status[data-state='ok'] {
+  color: var(--success);
+}
+#ai-status[data-state='bad'] {
+  color: var(--danger-text);
+}
+@media (max-width: 760px) {
+  .ai-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 /* ---------- after leaving ---------- */
 
 .left {

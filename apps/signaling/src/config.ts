@@ -34,6 +34,11 @@ export interface SignalingConfig {
   avgSpeakers: number;
 
   recordingEnabled: boolean;
+  /** Starting AI settings from the environment. Admin changes in Settings are saved over them. */
+  aiDefaults: {
+    transcribe: { provider: string; model: string; apiKey: string; language: string } | null;
+    notes: { provider: string; model: string; apiKey: string; language: string } | null;
+  };
   egress: EgressConfig;
 }
 
@@ -124,6 +129,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     avgSpeakers: num(env, 'AVG_SPEAKERS', 1.5),
 
     recordingEnabled: bool(env, 'RECORDING_ENABLED', true),
+    aiDefaults: {
+      transcribe: env.TRANSCRIBE_PROVIDER
+        ? {
+            provider: env.TRANSCRIBE_PROVIDER.toLowerCase(),
+            model: str(env, 'TRANSCRIBE_MODEL', ''),
+            apiKey: str(env, 'TRANSCRIBE_API_KEY', ''),
+            language: str(env, 'TRANSCRIBE_LANGUAGE', ''),
+          }
+        : null,
+      notes: env.NOTES_PROVIDER
+        ? {
+            provider: env.NOTES_PROVIDER.toLowerCase(),
+            model: str(env, 'NOTES_MODEL', ''),
+            // Same provider as transcription may share its key.
+            apiKey: str(env, 'NOTES_API_KEY', env.NOTES_PROVIDER === env.TRANSCRIBE_PROVIDER ? str(env, 'TRANSCRIBE_API_KEY', '') : ''),
+            language: '',
+          }
+        : null,
+    },
     egress: loadEgressConfig(env),
   };
 }

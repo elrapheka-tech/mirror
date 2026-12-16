@@ -36,8 +36,8 @@
           <div class="hero-copy">
             <h1>Video meetings for your team, on your own servers.</h1>
             <p class="hero-lede">
-              Start a meeting in one click and share the link. No accounts, no installs, and
-              nothing leaves your infrastructure.
+              Start a meeting in one click and share the link. No accounts, no installs, and your
+              recordings stay on your own servers.
             </p>
             <div class="hero-actions">
               <button type="button" id="new-meeting" class="btn btn-primary btn-xl">
@@ -314,6 +314,83 @@
                 <p id="settings-status" class="hint" role="status"></p>
                 <p id="settings-error" class="error" role="alert"></p>
               </form>
+
+              <form id="ai-form" class="settings-card stack">
+                <div class="card-title">
+                  <span class="card-icon" aria-hidden="true">
+                    <svg class="icon sm"><use href="/icons.svg#sparkles" /></svg>
+                  </span>
+                  <div>
+                    <strong>AI transcription and notes</strong>
+                    <p class="hint">
+                      When this is on, every recording is transcribed after it stops, with each line
+                      labelled by speaker. Meeting audio is sent to the transcription provider, and
+                      the transcript to the notes provider. Nothing is sent while it's off.
+                    </p>
+                  </div>
+                </div>
+                <fieldset id="ai-fields" class="ai-fields" disabled>
+                  <div class="ai-row">
+                    <label class="field">
+                      <span class="field-label">Transcription</span>
+                      <select id="ai-t-provider" class="input">
+                        <option value="">Off</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="xai">xAI Grok</option>
+                        <option value="mistral">Mistral</option>
+                        <option value="minimax">MiniMax</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Model</span>
+                      <input id="ai-t-model" class="input" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">API key</span>
+                      <input id="ai-t-key" class="input" type="password" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Language</span>
+                      <input id="ai-t-language" class="input" maxlength="3" placeholder="Auto" autocomplete="off" spellcheck="false" />
+                    </label>
+                  </div>
+                  <div class="ai-row">
+                    <label class="field">
+                      <span class="field-label">Meeting notes</span>
+                      <select id="ai-n-provider" class="input">
+                        <option value="">Off</option>
+                        <option value="anthropic">Anthropic Claude</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="xai">xAI Grok</option>
+                        <option value="mistral">Mistral</option>
+                        <option value="minimax">MiniMax</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Model</span>
+                      <input id="ai-n-model" class="input" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <label class="field wide">
+                      <span class="field-label">API key</span>
+                      <input id="ai-n-key" class="input" type="password" autocomplete="off" spellcheck="false" />
+                    </label>
+                  </div>
+                  <p class="hint">
+                    Notes are a summary, decisions, action items, and open questions written from
+                    the transcript. Anthropic writes notes only: Claude does not accept audio.
+                  </p>
+                  <div class="ai-actions">
+                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                    <button type="button" id="ai-test-t" class="btn btn-sm">Test transcription</button>
+                    <button type="button" id="ai-test-n" class="btn btn-sm">Test notes</button>
+                    <span id="ai-status" class="hint" role="status"></span>
+                  </div>
+                </fieldset>
+                <p id="ai-locked" class="hint">Add the admin key above to change these settings.</p>
+                <p id="ai-error" class="error" role="alert"></p>
+              </form>
             </section>
           </div>
         </div>
@@ -344,7 +421,7 @@
           <span class="sep" aria-hidden="true"></span>
           <span id="clock" class="clock" aria-label="Time in this meeting">00:00</span>
           <span id="recording" class="rec-badge" hidden
-            ><span class="rec-dot" aria-hidden="true"></span>Recording</span
+            ><span class="rec-dot" aria-hidden="true"></span><span id="recording-label">Recording</span></span
           >
         </div>
         <span class="spacer"></span>

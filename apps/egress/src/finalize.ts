@@ -18,8 +18,8 @@ export interface ManifestFile {
   name: string;
   /** The participant for a "person" file; empty for the room file. */
   participantId: string;
-  /** "person" is one participant's own audio and video. "av" / "audio" / "video" describe the room file. "raw" is an older unmuxed source. */
-  kind: 'person' | 'av' | 'audio' | 'video' | 'raw';
+  /** "person" is one participant's own audio and video. "av" / "audio" / "video" describe the room file. "transcript" and "notes" come from the AI step. "raw" is an older unmuxed source. */
+  kind: 'person' | 'av' | 'audio' | 'video' | 'transcript' | 'notes' | 'raw';
   bytes: number;
   sha256: string;
   /** Person files: when this participant's media starts, relative to the session start. */
@@ -40,6 +40,13 @@ export interface Manifest {
   files: ManifestFile[];
   errors: string[];
   uploadedAt?: number;
+  /** Present when AI transcription was on when the session stopped. Upload waits while either step is pending. */
+  ai?: {
+    transcript: 'pending' | 'ready' | 'failed';
+    notes: 'pending' | 'ready' | 'failed' | 'off';
+    provider?: string;
+    errors: string[];
+  };
 }
 
 export interface FinalizeInput {
@@ -53,6 +60,8 @@ export interface FinalizeInput {
   ffmpegPath: string;
   /** Queue a room file after the person files. False keeps only the person files. */
   compose: boolean;
+  /** Queue AI transcription, and notes when `notes` is set. Null leaves the recording untranscribed. */
+  ai: { notes: boolean } | null;
 }
 
 export const MANIFEST = 'manifest.json';
@@ -71,6 +80,30 @@ export async function readManifest(dir: string): Promise<Manifest | null> {
   } catch {
     return null;
   }
+}
+
+const manifestLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Read-modify-write under a per-directory lock. The compose and transcription queues both
+ * update the same manifest; without this, one would overwrite the other's change.
+ */
+export function updateManifest(dir: string, change: (m: Manifest) => Manifest): Promise<Manifest> {
+  const previous = manifestLocks.get(dir) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const current = await readManifest(dir);
+      if (!current) throw new Error(`no manifest in ${dir}`);
+      const updated = change(current);
+      await writeManifest(dir, updated);
+      return updated;
+    });
+  manifestLocks.set(dir, next);
+  void next.finally(() => {
+    if (manifestLocks.get(dir) === next) manifestLocks.delete(dir);
+  });
+  return next;
 }
 
 /** Atomic write: a reader never sees a half-written manifest. */
@@ -92,7 +125,7 @@ interface FfmpegRun {
 }
 
 /** Runs ffmpeg under nice so it yields the CPU to the media workers. */
-function spawnFfmpeg(ffmpegPath: string, args: string[], niceness: number): FfmpegRun {
+export function spawnFfmpeg(ffmpegPath: string, args: string[], niceness: number): FfmpegRun {
   const useNice = process.platform !== 'win32';
   const cmd = useNice ? 'nice' : ffmpegPath;
   const full = useNice ? ['-n', String(niceness), ffmpegPath, ...args] : args;
@@ -112,7 +145,7 @@ function spawnFfmpeg(ffmpegPath: string, args: string[], niceness: number): Ffmp
   return { proc, done };
 }
 
-function probeDurationMs(ffmpegPath: string, file: string): Promise<number> {
+export function probeDurationMs(ffmpegPath: string, file: string): Promise<number> {
   return new Promise((resolve) => {
     const proc = spawn(ffmpegPath, ['-hide_banner', '-i', file], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
@@ -141,7 +174,7 @@ async function nonEmpty(file: string): Promise<boolean> {
   }
 }
 
-async function describe(dir: string, name: string, participantId: string, kind: ManifestFile['kind']) {
+export async function describe(dir: string, name: string, participantId: string, kind: ManifestFile['kind']) {
   const file = path.join(dir, name);
   const [info, sha256] = await Promise.all([stat(file), sha256File(file)]);
   return { name, participantId, kind, bytes: info.size, sha256 } satisfies ManifestFile;
@@ -329,6 +362,9 @@ export async function finalizeRoom(input: FinalizeInput): Promise<Manifest> {
 
   const status = input.compose && files.length > 0 ? 'processing' : 'ready';
   const manifest: Manifest = { ...base, status, files, errors };
+  if (input.ai && files.some((f) => f.hasAudio)) {
+    manifest.ai = { transcript: 'pending', notes: input.ai.notes ? 'pending' : 'off', errors: [] };
+  }
   await writeManifest(input.dir, manifest);
   // Copied and empty tracks go. Tracks whose copy failed stay on disk for inspection.
   const copiedPaths = new Set(copied.map((t) => t.path));
@@ -400,23 +436,19 @@ export function composeRoom(dir: string, ffmpegPath: string): ComposeJob {
     } catch (err) {
       await rm(out, { force: true });
       if (cancelled) throw new Error('compose cancelled');
-      const failed: Manifest = {
-        ...manifest,
+      return updateManifest(dir, (m) => ({
+        ...m,
         status: 'ready',
-        errors: [...manifest.errors, `room file: ${(err as Error).message}`],
-      };
-      await writeManifest(dir, failed);
-      return failed;
+        errors: [...m.errors, `room file: ${(err as Error).message}`],
+      }));
     }
     const kind: ManifestFile['kind'] = videos.length && audios.length ? 'av' : videos.length ? 'video' : 'audio';
     const room = await describe(dir, ROOM_FILE_NAME, '', kind);
-    const ready: Manifest = {
-      ...manifest,
+    return updateManifest(dir, (m) => ({
+      ...m,
       status: 'ready',
-      files: [room, ...manifest.files.filter((f) => f.name !== ROOM_FILE_NAME)],
-    };
-    await writeManifest(dir, ready);
-    return ready;
+      files: [room, ...m.files.filter((f) => f.name !== ROOM_FILE_NAME)],
+    }));
   })();
 
   return {
@@ -462,7 +494,12 @@ const ROOM_FILE = /^room\.(mp4|webm)$/;
  * Directories left at "processing" need nothing here: the compose queue picks them up.
  * Must run before workers start so no live room is touched.
  */
-export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: string, compose: boolean): Promise<number> {
+export async function recoverIncompleteRooms(
+  recordingsDir: string,
+  ffmpegPath: string,
+  compose: boolean,
+  ai: { notes: boolean } | null,
+): Promise<number> {
   let entries;
   try {
     entries = await readdir(recordingsDir, { withFileTypes: true });
@@ -532,6 +569,7 @@ export async function recoverIncompleteRooms(recordingsDir: string, ffmpegPath: 
         codec,
         ffmpegPath,
         compose,
+        ai,
       });
       recovered++;
     } catch (err) {

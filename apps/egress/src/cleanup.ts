@@ -67,7 +67,8 @@ export async function runCleanup(opts: CleanupOptions): Promise<CleanupResult> {
     const dir = path.join(opts.dir, e.name);
     const manifest = await readManifest(dir);
     // "uploading" means a previous run died mid-way; uploads are idempotent, so retry.
-    if (manifest && (manifest.status === 'ready' || manifest.status === 'uploading')) {
+    const aiPending = manifest?.ai && (manifest.ai.transcript === 'pending' || manifest.ai.notes === 'pending');
+    if (manifest && !aiPending && (manifest.status === 'ready' || manifest.status === 'uploading')) {
       ready.push({ name: e.name, dir, manifest });
     }
   }

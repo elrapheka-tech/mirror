@@ -271,6 +271,7 @@ export class RoomManager {
       participants: others,
       recording: room.record,
       recordingAllowed: this.settings.get().recordingEnabled,
+      transcribing: this.aiFlags() !== null,
     });
     this.broadcast(room, { type: 'participantJoined', participant: this.info(participant) }, id);
     return id;
@@ -362,12 +363,24 @@ export class RoomManager {
         if (session) void this.finalizeSession(room, session, tracks);
       }
       console.log(`[signaling] ${room.id}: recording ${on ? 'started' : 'stopped'} by ${participant.name}`);
-      this.broadcast(room, { type: 'recording', on, id: participant.id, by: participant.name });
+      this.broadcast(room, {
+        type: 'recording',
+        on,
+        id: participant.id,
+        by: participant.name,
+        transcribing: this.aiFlags() !== null,
+      });
     } catch (err) {
       refuse(`Could not ${on ? 'start' : 'stop'} recording: ${(err as Error).message}`);
     } finally {
       room.recordBusy = false;
     }
+  }
+
+  /** Whether a recording stopped now is queued for transcription and notes. */
+  private aiFlags(): { notes: boolean } | null {
+    const ai = this.settings.resolvedAi();
+    return ai.transcribe ? { notes: Boolean(ai.notes) } : null;
   }
 
   private takeSession(room: Room): RecordingSession | null {
@@ -395,6 +408,7 @@ export class RoomManager {
         codec: room.codec,
         ffmpegPath: this.config.egress.ffmpegPath,
         compose: this.config.egress.composeMode !== 'off',
+        ai: this.aiFlags(),
       });
       const queued = manifest.status === 'processing' ? '; room file queued' : '';
       console.log(`[signaling] recording ${room.id}: ${manifest.files.length} person file(s) in ${session.dir}${queued}`);

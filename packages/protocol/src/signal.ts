@@ -48,6 +48,8 @@ export type ServerMessage =
       recording: boolean;
       /** False when an admin has turned recording off for this server. */
       recordingAllowed: boolean;
+      /** Recordings on this server are sent to an AI provider for a transcript. */
+      transcribing: boolean;
     }
   | { type: 'participantJoined'; participant: ParticipantInfo }
   | { type: 'participantLeft'; id: string }
@@ -60,5 +62,5 @@ export type ServerMessage =
   /** Sent to everyone in the room, the sender included. `at` is the server's clock in ms. */
   | { type: 'chat'; id: string; name: string; text: string; at: number }
   /** Recording started or stopped by participant `id`, whose display name is `by`. */
-  | { type: 'recording'; on: boolean; id: string; by: string }
+  | { type: 'recording'; on: boolean; id: string; by: string; transcribing: boolean }
   | { type: 'error'; code: ErrorCode; message: string };

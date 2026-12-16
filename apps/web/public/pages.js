@@ -225,6 +225,7 @@ async function refreshServer() {
       stat(String(stats.participants ?? 0), 'People in meetings'),
       stat(String(stats.recordingRooms ?? 0), 'Recording now'),
       stat(String(stats.recordingsProcessing ?? 0), 'Recordings to process'),
+      stat(String(stats.transcriptsPending ?? 0), 'Transcripts in progress'),
       stat(`${stats.measuredTxMbps ?? 0} Mbps`, 'Outgoing media'),
       stat(stats.recordingsFreeGb == null ? '—' : `${stats.recordingsFreeGb} GB`, 'Free disk'),
     );
@@ -251,11 +252,131 @@ async function refreshServer() {
     toggle.checked = data.settings.recordingEnabled;
     toggle.disabled = false;
     status.textContent = recordingSummary(data.status);
+    fillAi(data.settings.ai);
   } else {
     toggle.disabled = true;
     status.textContent = '';
+    $('#ai-fields').disabled = true;
+    $('#ai-locked').hidden = false;
   }
 }
+
+// ---------- AI transcription and notes ----------
+
+/** Shown as the model placeholder; the server uses the same defaults when the field is blank. */
+const DEFAULT_MODELS = {
+  transcribe: {
+    openai: 'whisper-1',
+    gemini: 'gemini-flash-latest',
+    xai: 'grok-voice-transcribe-2.0',
+    mistral: 'voxtral-mini-transcribe-3',
+    minimax: 'asr-1.0',
+  },
+  notes: {
+    anthropic: 'claude-opus-5-5',
+    openai: 'gpt-5-mini',
+    gemini: 'gemini-flash-latest',
+    xai: 'grok-4',
+    mistral: 'mistral-medium-latest',
+    minimax: 'MiniMax-M2',
+  },
+};
+
+let savedAi = { transcribe: null, notes: null };
+
+function fillAi(ai) {
+  savedAi = ai;
+  $('#ai-fields').disabled = false;
+  $('#ai-locked').hidden = true;
+  $('#ai-t-provider').value = ai.transcribe?.provider ?? '';
+  $('#ai-t-model').value = ai.transcribe?.model ?? '';
+  $('#ai-t-language').value = ai.transcribe?.language ?? '';
+  $('#ai-t-key').value = '';
+  $('#ai-n-provider').value = ai.notes?.provider ?? '';
+  $('#ai-n-model').value = ai.notes?.model ?? '';
+  $('#ai-n-key').value = '';
+  syncAiForm();
+}
+
+function keyHint(kind, provider) {
+  const saved = savedAi[kind];
+  if (saved?.provider === provider && saved.hasKey) return '•••••••• saved';
+  if (kind === 'notes' && provider && provider === $('#ai-t-provider').value) return 'Same as transcription';
+  return 'Paste API key';
+}
+
+function syncAiForm() {
+  const t = $('#ai-t-provider').value;
+  const n = $('#ai-n-provider').value;
+  for (const el of ['#ai-t-model', '#ai-t-key', '#ai-t-language']) $(el).disabled = !t;
+  for (const el of ['#ai-n-model', '#ai-n-key']) $(el).disabled = !n;
+  // Blank means the default, shown as the placeholder; the title explains it.
+  $('#ai-t-model').placeholder = t ? DEFAULT_MODELS.transcribe[t] : '';
+  $('#ai-n-model').placeholder = n ? DEFAULT_MODELS.notes[n] : '';
+  $('#ai-t-model').title = t ? `Leave blank for ${DEFAULT_MODELS.transcribe[t]}` : '';
+  $('#ai-n-model').title = n ? `Leave blank for ${DEFAULT_MODELS.notes[n]}` : '';
+  $('#ai-t-key').placeholder = t ? keyHint('transcribe', t) : '';
+  $('#ai-n-key').placeholder = n ? keyHint('notes', n) : '';
+  $('#ai-test-t').disabled = !savedAi.transcribe;
+  $('#ai-test-n').disabled = !savedAi.notes || !savedAi.transcribe;
+}
+
+function setAiStatus(text, state = '') {
+  const el = $('#ai-status');
+  el.textContent = text;
+  if (state) el.dataset.state = state;
+  else delete el.dataset.state;
+}
+
+for (const id of ['#ai-t-provider', '#ai-n-provider']) $(id).addEventListener('change', syncAiForm);
+
+$('#ai-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('#ai-error').textContent = '';
+  const provider = (kind, prefix) => {
+    const value = $(`#${prefix}-provider`).value;
+    if (!value) return null;
+    const out = { provider: value, model: $(`#${prefix}-model`).value.trim() };
+    const key = $(`#${prefix}-key`).value.trim();
+    if (key) out.apiKey = key;
+    if (kind === 'transcribe') out.language = $('#ai-t-language').value.trim();
+    return out;
+  };
+  setAiStatus('Saving…');
+  try {
+    const res = await fetch('/admin/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', ...authHeaders(sessionStorage, ADMIN_KEY) },
+      body: JSON.stringify({ ai: { transcribe: provider('transcribe', 'ai-t'), notes: provider('notes', 'ai-n') } }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+    fillAi(data.settings.ai);
+    setAiStatus(data.settings.ai.transcribe ? 'Saved. New recordings will be transcribed.' : 'Saved. Transcription is off.', 'ok');
+  } catch (err) {
+    setAiStatus('');
+    $('#ai-error').textContent = err.message ?? String(err);
+  }
+});
+
+async function testAi(kind) {
+  setAiStatus(kind === 'notes' ? 'Asking the notes provider…' : 'Sending a short audio clip…');
+  try {
+    const res = await fetch('/admin/ai/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeaders(sessionStorage, ADMIN_KEY) },
+      body: JSON.stringify({ kind }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+    if (data.ok) setAiStatus(`Works: ${data.detail}.`, 'ok');
+    else setAiStatus(data.error, 'bad');
+  } catch (err) {
+    setAiStatus(err.message ?? String(err), 'bad');
+  }
+}
+$('#ai-test-t').onclick = () => void testAi('transcribe');
+$('#ai-test-n').onclick = () => void testAi('notes');
 
 function fillSettings() {
   $('#setting-name').value = read(localStorage, NAME_KEY);

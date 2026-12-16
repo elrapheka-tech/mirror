@@ -112,6 +112,24 @@ Joins are refused when the projected outbound rate would pass `CAPACITY_MBPS`. T
 | `RECORDING_COMPOSE` | `idle` | When the room file (camera grid, mixed audio) is built: `idle` only while no meeting is live, pausing if one starts; `night` only inside the nightly window; `immediate` right away; `off` never, keeping only per-person files |
 | `COMPOSE_NIGHT_START` | `00:00` | Start of the nightly window for `RECORDING_COMPOSE=night`, `HH:MM` |
 | `COMPOSE_NIGHT_HOURS` | `6` | Length of the nightly window in hours |
+
+### AI transcription and notes
+
+Off unless configured. Admins can set all of this in **Settings → Server → AI transcription and notes**; the values below are only the starting point, and settings saved there win. Keys are stored in `SETTINGS_FILE` (mode 600) and never sent to browsers.
+
+When on, every recording is transcribed after it stops. Each participant's audio is sent separately, so each line of the transcript names its speaker. The recording folder gets `transcript.txt`, `transcript.vtt`, `transcript.json`, and, when notes are on, `notes.md` (summary, decisions, action items, open questions). Upload to S3 waits until they are done. **Meeting audio leaves your server**: it goes to the transcription provider, and the transcript goes to the notes provider.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TRANSCRIBE_PROVIDER` | empty (off) | `openai`, `gemini`, `xai`, `mistral`, or `minimax`. Anthropic has no audio input, so it can write notes but not transcribe |
+| `TRANSCRIBE_API_KEY` | empty | Key for the transcription provider |
+| `TRANSCRIBE_MODEL` | provider default | `whisper-1`, `gemini-flash-latest`, `grok-voice-transcribe-2.0`, `voxtral-mini-transcribe-3`, `asr-1.0`. OpenAI models other than `whisper-1` return no timestamps, so their lines are timed per 8-minute chunk |
+| `TRANSCRIBE_LANGUAGE` | empty (auto) | Two-letter language hint, such as `en` |
+| `NOTES_PROVIDER` | empty (off) | Any transcription provider, or `anthropic` |
+| `NOTES_API_KEY` | transcription key when the provider matches | Key for the notes provider |
+| `NOTES_MODEL` | provider default | `claude-opus-5-5`, `gpt-5-mini`, `gemini-flash-latest`, `grok-4`, `mistral-medium-latest`, `MiniMax-M2` |
+
+Default model names change as providers release new ones; set the model explicitly if a provider rejects the default.
 | `S3_ENDPOINT` | empty | Set for MinIO, R2, or any non-AWS endpoint |
 | `S3_REGION` | `us-east-1` | |
 | `S3_BUCKET` | empty | Upload stays off until this is set |

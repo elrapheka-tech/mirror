@@ -44,6 +44,7 @@ Open `http://127.0.0.1:7880`. `ANNOUNCED_IP` must be an address the browser can 
 - Subscribers are not sent sender reports, so players cannot use RTCP to line up audio and video.
 - There is no simulcast. Each publisher sends one encoded video stream.
 - A room lives on a single media worker. Workers do not share a room.
+- Optional AI transcription with OpenAI, Gemini, Grok, Mistral, or MiniMax, and AI meeting notes from any of those or Anthropic Claude, configured in Settings. Each line of the transcript is labelled with its speaker. Turning it on sends meeting audio to the chosen provider.
 - The room file is a 16:9 grid of every camera, in join order. The live page still shows at most 10 tiles and follows who is talking; the file keeps every camera. Audio in the file is everyone mixed.
 - Each start-to-stop session is its own recording folder. Blocking recording in `/admin` does not stop a recording already running.
 

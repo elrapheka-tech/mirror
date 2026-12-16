@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Signaling server: HTTP API, WebSocket signaling, static web client, worker supervision.
+import { spawn } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 
@@ -16,20 +18,74 @@ import {
   runCleanup,
   startCleanupScheduler,
   startComposeQueue,
+  startTranscribeQueue,
+  transcribe,
+  writeNotes,
+  NOTES_PROVIDERS,
+  TRANSCRIBE_PROVIDERS,
   type ComposeQueue,
+  type TranscribeQueue,
 } from '@mirror/egress';
 
 import { loadConfig } from './config.ts';
 import { ROOM_NAME, signToken, verifyToken } from './jwt.ts';
 import { JoinError, RoomManager } from './rooms.ts';
-import { SettingsStore } from './settings.ts';
+import { SettingsStore, type SettingsPatch } from './settings.ts';
 import { WorkerPool } from './workers.ts';
 
 const config = loadConfig();
-const settings = new SettingsStore(config.settingsFile, { recordingEnabled: config.recordingEnabled });
+function envProvider<T extends { provider: string; apiKey: string }>(name: string, p: T | null, allowed: readonly string[]) {
+  if (!p) return null;
+  if (!allowed.includes(p.provider)) {
+    console.warn(`[signaling] ignoring ${name}_PROVIDER="${p.provider}"; use one of ${allowed.join(', ')}`);
+    return null;
+  }
+  if (!p.apiKey) {
+    console.warn(`[signaling] ignoring ${name}_PROVIDER: ${name}_API_KEY is not set`);
+    return null;
+  }
+  return p;
+}
+const settings = new SettingsStore(config.settingsFile, {
+  recordingEnabled: config.recordingEnabled,
+  ai: {
+    transcribe: envProvider('TRANSCRIBE', config.aiDefaults.transcribe, TRANSCRIBE_PROVIDERS),
+    notes: envProvider('NOTES', config.aiDefaults.notes, NOTES_PROVIDERS),
+  },
+});
 const pool = new WorkerPool(config);
 const rooms = new RoomManager(config, pool, settings);
 let composeQueue: ComposeQueue | null = null;
+let transcribeQueue: TranscribeQueue | null = null;
+
+/** Sends a tiny request with the saved settings, so an admin learns at once whether a key works. */
+async function testAi(kind: 'transcribe' | 'notes'): Promise<string> {
+  const ai = settings.resolvedAi();
+  if (kind === 'notes') {
+    if (!ai.notes) {
+      const saved = settings.get().ai.notes;
+      throw new Error(saved ? 'turn on transcription first; notes are written from it' : 'meeting notes are off');
+    }
+    const notes = await writeNotes(ai.notes, '[00:00:01] Ama: This is a connection test. Please reply with a one-line summary.');
+    if (!notes) throw new Error(`${ai.notes.provider} answered with no text`);
+    return `${ai.notes.provider}/${ai.notes.model} answered`;
+  }
+  if (!ai.transcribe) throw new Error('transcription is off');
+  // Two seconds of tone, generated locally: enough to prove the key, model, and upload work.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mirror-ai-test-'));
+  try {
+    const file = path.join(dir, 'test.ogg');
+    await new Promise<void>((resolve, reject) => {
+      const p = spawn(config.egress.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:a', 'libopus', '-y', file]);
+      p.on('error', reject);
+      p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code}`))));
+    });
+    await transcribe(ai.transcribe, { data: await readFile(file), name: 'test.ogg', mime: 'audio/ogg', durationSec: 2 });
+    return `${ai.transcribe.provider}/${ai.transcribe.model} accepted the audio`;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 interface WorkerSample {
   stats: WorkerStats;
@@ -156,11 +212,13 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
     }
     if (req.method === 'GET' && url.pathname === '/stats') {
       if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
-      const [free, compose] = await Promise.all([
+      const [free, compose, ai] = await Promise.all([
         freeBytes(config.egress.recordingsDir).catch(() => null),
         composeQueue?.status(),
+        transcribeQueue?.status(),
       ]);
       return sendJson(res, 200, {
+        transcriptsPending: ai?.pending ?? 0,
         recordingsProcessing: compose?.pending ?? 0,
         composeMode: config.egress.composeMode,
         ...rooms.summary(),
@@ -183,18 +241,31 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
         });
       }
       if (req.method === 'GET') {
-        return sendJson(res, 200, { settings: settings.get(), status: rooms.summary() });
+        return sendJson(res, 200, { settings: settings.public(), status: rooms.summary() });
       }
       if (req.method === 'PUT' || req.method === 'PATCH') {
         const body = await readJson(req);
-        const updated = await settings.update({
+        await settings.update({
           recordingEnabled: body.recordingEnabled as boolean | undefined,
+          ai: body.ai as SettingsPatch['ai'],
         });
-        console.log(`[signaling] admin updated settings: ${JSON.stringify(updated)}`);
-        return sendJson(res, 200, { settings: updated, status: rooms.summary() });
+        // Logged without keys.
+        console.log(`[signaling] admin updated settings: ${JSON.stringify(settings.public())}`);
+        transcribeQueue?.kick();
+        return sendJson(res, 200, { settings: settings.public(), status: rooms.summary() });
       }
       res.writeHead(405).end();
       return;
+    }
+    if (req.method === 'POST' && url.pathname === '/admin/ai/test') {
+      if (!adminAuthorized(req)) return sendJson(res, 401, { error: 'missing or wrong admin key' });
+      const body = await readJson(req);
+      const kind = body.kind === 'notes' ? 'notes' : 'transcribe';
+      try {
+        return sendJson(res, 200, { ok: true, detail: await testAi(kind) });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err as Error).message });
+      }
     }
     if (req.method === 'GET') return serveStatic(req, res);
     res.writeHead(405).end();
@@ -311,10 +382,12 @@ async function main(): Promise<void> {
   console.log(`[signaling] recording ${settings.get().recordingEnabled ? 'allowed' : 'turned off'}; participants start it`);
 
   await mkdir(config.egress.recordingsDir, { recursive: true });
+  const startAi = settings.resolvedAi();
   const recovered = await recoverIncompleteRooms(
     config.egress.recordingsDir,
     config.egress.ffmpegPath,
     config.egress.composeMode !== 'off',
+    startAi.transcribe ? { notes: Boolean(startAi.notes) } : null,
   );
   if (recovered > 0) console.log(`[signaling] recovered ${recovered} interrupted recording(s)`);
 
@@ -332,7 +405,21 @@ async function main(): Promise<void> {
     nightHours: egress.composeNightHours,
     liveRooms: () => rooms.summary().rooms,
   });
-  rooms.onActivity = () => composeQueue?.kick();
+  transcribeQueue = startTranscribeQueue({
+    dir: egress.recordingsDir,
+    ffmpegPath: egress.ffmpegPath,
+    ai: () => settings.resolvedAi(),
+  });
+  rooms.onActivity = () => {
+    composeQueue?.kick();
+    transcribeQueue?.kick();
+  };
+  if (startAi.transcribe) {
+    console.log(
+      `[signaling] recordings are transcribed with ${startAi.transcribe.provider}/${startAi.transcribe.model}` +
+        (startAi.notes ? `; notes by ${startAi.notes.provider}/${startAi.notes.model}` : ''),
+    );
+  }
   const when = {
     idle: 'while no meeting is live',
     night: `between ${egress.composeNightStart} and ${egress.composeNightHours}h later`,
@@ -380,6 +467,7 @@ async function main(): Promise<void> {
     clearInterval(statsTimer);
     scheduler?.stop();
     await composeQueue?.stop();
+    transcribeQueue?.stop();
     wss.close();
     server.close();
     await rooms.shutdown();

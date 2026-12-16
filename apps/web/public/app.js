@@ -81,6 +81,7 @@ function freshCallState() {
     lastMessage: null,
     recording: false,
     recordPending: false,
+    transcribing: false,
     unread: 0,
     joinedAt: 0,
     clockTimer: 0,
@@ -955,9 +956,12 @@ async function onJoined(msg) {
   });
 
   state.recording = msg.recording === true;
+  state.transcribing = msg.transcribing === true;
   $('#toggle-record').hidden = !msg.recordingAllowed && !state.recording;
   renderRecording();
-  if (state.recording) toast('This meeting is being recorded');
+  if (state.recording) {
+    toast(state.transcribing ? 'This meeting is being recorded and will be transcribed by AI' : 'This meeting is being recorded');
+  }
   renderPeople();
   renderTiles();
   void applyVideoQuality();
@@ -1026,10 +1030,12 @@ function onMessage(msg) {
     case 'recording': {
       state.recording = msg.on === true;
       state.recordPending = false;
+      state.transcribing = msg.transcribing === true;
       $('#toggle-record').hidden = false;
       renderRecording();
       const who = msg.id === state.participantId ? 'You' : msg.by;
-      toast(`${who} ${state.recording ? 'started' : 'stopped'} recording`);
+      const ai = state.recording && state.transcribing ? '. It will be transcribed by AI' : '';
+      toast(`${who} ${state.recording ? 'started' : 'stopped'} recording${ai}`);
       break;
     }
     case 'error':
@@ -1184,6 +1190,7 @@ function toggleCam() {
 
 function renderRecording() {
   $('#recording').hidden = !state.recording;
+  $('#recording-label').textContent = state.transcribing ? 'Recording · AI transcript' : 'Recording';
   const button = $('#toggle-record');
   const label = state.recording ? 'Stop recording' : 'Start recording';
   button.setAttribute('aria-pressed', String(state.recording));
