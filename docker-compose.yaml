@@ -19,8 +19,9 @@ services:
       WORKER_BINARY: build/native/sfu-worker
       MEDIA_BIND_IP: 0.0.0.0
       MEDIA_PORT_BASE: 40000
-      # One UDP port per worker. Keep this at or below the size of the UDP range published below.
-      WORKER_COUNT: ${WORKER_COUNT:-4}
+      # One UDP port per worker; empty means one less than the CPU count.
+      # Keep this at or below the size of the UDP range published below.
+      WORKER_COUNT: ${WORKER_COUNT:-}
       # The address browsers send UDP to. 127.0.0.1 works only for a browser on this machine.
       ANNOUNCED_IP: ${ANNOUNCED_IP:-127.0.0.1}
       # The admin page sees requests from the Docker network, not localhost, so it needs a key.
