@@ -9,4 +9,4 @@ test-results
 *.log
 .DS_Store
 Dockerfile
-docker-compose.yml
+docker-compose.yaml
