@@ -23,6 +23,10 @@
         </a>
         <span class="spacer"></span>
         <span class="appbar-clock" id="appbar-clock" aria-hidden="true"></span>
+        <a class="appbar-link" id="appbar-recordings" href="/recordings" data-link hidden>
+          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#film" /></svg>
+          <span>Recordings</span>
+        </a>
         <a class="icon-btn" id="appbar-settings" href="/settings" data-link aria-label="Settings" title="Settings" hidden>
           <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
         </a>
@@ -524,6 +528,88 @@
         </div>
       </main>
 
+      <main id="view-recordings" class="view recordings" hidden>
+        <div class="page">
+          <header class="page-head">
+            <div>
+              <h1>Recordings</h1>
+              <p id="rec-scope" class="page-lede"></p>
+            </div>
+            <div class="input-wrap rec-search">
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg>
+              <label for="rec-filter" class="visually-hidden">Search recordings</label>
+              <input id="rec-filter" class="input" type="search" placeholder="Search by meeting or person" autocomplete="off" />
+            </div>
+          </header>
+          <p id="rec-error" class="error" role="alert"></p>
+          <ul id="rec-list" class="rec-list" aria-live="polite"></ul>
+          <div id="rec-empty" class="empty-state" hidden>
+            <span class="empty-icon" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#film" /></svg></span>
+            <strong id="rec-empty-title">No recordings yet</strong>
+            <p id="rec-empty-text">Start recording from the toolbar in a meeting. When it stops, the recording shows up here with its transcript.</p>
+          </div>
+        </div>
+      </main>
+
+      <main id="view-recording" class="view recording" hidden>
+        <div class="page">
+          <a class="back-link" href="/recordings" data-link>
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#arrow-left" /></svg>
+            All recordings
+          </a>
+          <header class="page-head">
+            <div>
+              <h1 id="rd-title" translate="no"></h1>
+              <p id="rd-meta" class="page-lede"></p>
+            </div>
+            <button type="button" id="rd-delete" class="btn btn-danger-ghost" hidden>
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#trash" /></svg>
+              Delete
+            </button>
+          </header>
+          <p id="rd-error" class="error" role="alert"></p>
+          <div class="rd-layout" id="rd-body" hidden>
+            <div class="rd-main">
+              <div class="rd-player">
+                <video id="rd-video" controls playsinline preload="metadata"></video>
+                <div class="rd-player-empty" id="rd-player-empty" hidden>
+                  <svg class="icon lg" aria-hidden="true"><use href="/icons.svg#film" /></svg>
+                  <p id="rd-player-text"></p>
+                </div>
+              </div>
+              <div class="rd-source">
+                <label for="rd-source" class="field-label">Watch</label>
+                <select id="rd-source" class="input input-sm"></select>
+              </div>
+              <p class="hint" id="rd-player-note" hidden></p>
+            </div>
+            <section class="rd-files" aria-labelledby="rd-files-title">
+              <h2 id="rd-files-title">Downloads</h2>
+              <ul id="rd-files"></ul>
+            </section>
+            <aside class="rd-side">
+              <div class="segmented rd-tabs" role="tablist" aria-label="Recording details">
+                <button type="button" role="tab" id="rd-tab-notes" aria-controls="rd-notes" aria-selected="true">Notes</button>
+                <button type="button" role="tab" id="rd-tab-transcript" aria-controls="rd-transcript" aria-selected="false">Transcript</button>
+                <button type="button" role="tab" id="rd-tab-people" aria-controls="rd-people" aria-selected="false">People</button>
+              </div>
+              <div id="rd-notes" class="rd-panel notes-md" role="tabpanel" aria-labelledby="rd-tab-notes"></div>
+              <div id="rd-transcript" class="rd-panel" role="tabpanel" aria-labelledby="rd-tab-transcript" hidden>
+                <div class="input-wrap rd-find">
+                  <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#search" /></svg>
+                  <label for="rd-find" class="visually-hidden">Search the transcript</label>
+                  <input id="rd-find" class="input input-sm" type="search" placeholder="Search the transcript" autocomplete="off" />
+                </div>
+                <ol id="rd-lines" class="rd-lines"></ol>
+              </div>
+              <div id="rd-people" class="rd-panel" role="tabpanel" aria-labelledby="rd-tab-people" hidden>
+                <ul id="rd-people-list" class="people-list compact"></ul>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </main>
+
       <main id="view-left" class="view left" hidden>
         <div class="left-card">
           <span class="left-icon" aria-hidden="true">
@@ -860,6 +946,7 @@
       </dialog>
     </main>
     <script type="module" src="/pages.js"></script>
+    <script type="module" src="/recordings.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

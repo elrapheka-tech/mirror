@@ -33,6 +33,13 @@ import { AccountError, AccountStore, SESSION_COOKIE, SESSION_TTL_SEC, type Publi
 import { loadConfig } from './config.ts';
 import { ROOM_NAME, signToken, verifyToken } from './jwt.ts';
 import { JoinError, RoomManager } from './rooms.ts';
+import {
+  deleteRecording,
+  listRecordings,
+  recordingDetail,
+  RecordingAccessError,
+  serveRecordingFile,
+} from './recordings.ts';
 import { SettingsStore, type SettingsPatch } from './settings.ts';
 import { WorkerPool } from './workers.ts';
 
@@ -305,6 +312,41 @@ async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, u
   }
 }
 
+/** Past recordings, for members who were in them and for admins. Returns false for other paths. */
+async function handleRecordings(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
+  if (url.pathname !== '/api/recordings' && !url.pathname.startsWith('/api/recordings/')) return false;
+  const me = currentUser(req);
+  if (!me) {
+    sendJson(res, 401, { error: 'Sign in first.' });
+    return true;
+  }
+  const root = config.egress.recordingsDir;
+  const parts = url.pathname.split('/').slice(3).map(decodeURIComponent);
+  try {
+    if (req.method === 'GET' && parts.length === 0) {
+      sendJson(res, 200, { recordings: await listRecordings(root, me), canDelete: me.role === 'admin' });
+    } else if (req.method === 'GET' && parts.length === 1) {
+      sendJson(res, 200, { recording: await recordingDetail(root, parts[0]!, me), canDelete: me.role === 'admin' });
+    } else if ((req.method === 'GET' || req.method === 'HEAD') && parts.length === 3 && parts[1] === 'files') {
+      await serveRecordingFile(req, res, root, parts[0]!, parts[2]!, me, url.searchParams.has('download'));
+    } else if (req.method === 'DELETE' && parts.length === 1) {
+      if (!sameOrigin(req)) {
+        sendJson(res, 403, { error: 'cross-site request refused' });
+        return true;
+      }
+      await deleteRecording(root, parts[0]!, me);
+      console.log(`[signaling] ${me.email} deleted recording ${parts[0]}`);
+      sendJson(res, 200, { ok: true });
+    } else {
+      sendJson(res, 404, { error: 'not found' });
+    }
+  } catch (err) {
+    if (err instanceof RecordingAccessError) sendJson(res, err.status, { error: err.message });
+    else throw err;
+  }
+  return true;
+}
+
 /** Admin-only account management: members and invites. Returns false for other paths. */
 async function handleTeam(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
   if (!url.pathname.startsWith('/admin/users') && !url.pathname.startsWith('/admin/invites')) return false;
@@ -388,7 +430,7 @@ async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse):
   const aliases: Record<string, string> = { '/': '/index.html' };
   // App pages (/settings, /<meeting-code>, /invite/<token>) are routed in the browser; files
   // always have an extension.
-  const page = ROOM_NAME.test(url.pathname.slice(1)) || /^\/invite\/[A-Za-z0-9_-]+$/.test(url.pathname);
+  const page = ROOM_NAME.test(url.pathname.slice(1)) || /^\/(invite|recordings)\/[A-Za-z0-9_-]+$/.test(url.pathname);
   const rel = aliases[url.pathname] ?? (page ? '/index.html' : decodeURIComponent(url.pathname));
   const file = path.normalize(path.join(config.publicDir, rel));
   if (!file.startsWith(config.publicDir + path.sep)) {
@@ -422,6 +464,7 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
     }
     if (await handleAuth(req, res, url)) return;
     if (await handleTeam(req, res, url)) return;
+    if (await handleRecordings(req, res, url)) return;
     // Anyone with a meeting link may see who is there, as on the pre-join screen.
     const presence = /^\/rooms\/([^/]+)$/.exec(url.pathname);
     if (req.method === 'GET' && presence) {

@@ -1354,9 +1354,9 @@ function rememberRoom(room) {
 // ---------- pages ----------
 
 const ROOM_PATH = /^\/([A-Za-z0-9_-]{1,48})$/;
-const VIEWS = ['home', 'prejoin', 'settings', 'left', 'signin', 'setup', 'invite'];
+const VIEWS = ['home', 'prejoin', 'settings', 'left', 'signin', 'setup', 'invite', 'recordings', 'recording'];
 /** Paths that are pages, not meeting codes. */
-const RESERVED = new Set(['settings', 'admin', 'signin', 'setup', 'invite']);
+const RESERVED = new Set(['settings', 'admin', 'signin', 'setup', 'invite', 'recordings']);
 
 /** Who is signed in; pages.js reads it as window.mirrorAuth. */
 let auth = { user: null, setupNeeded: false, setupNeedsKey: false };
@@ -1474,6 +1474,20 @@ function route() {
     const next = new URLSearchParams(location.search).get('next');
     history.replaceState(null, '', next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
     route();
+    return;
+  }
+  if (path === '/recordings') {
+    document.title = 'Recordings · Mirror';
+    stopPreview();
+    showView('recordings');
+    return;
+  }
+  const recording = /^\/recordings\/([A-Za-z0-9_-]+)$/.exec(path)?.[1];
+  if (recording) {
+    document.title = 'Recording · Mirror';
+    stopPreview();
+    showView('recording');
+    window.dispatchEvent(new CustomEvent('mirror:recording', { detail: recording }));
     return;
   }
   if (path === '/settings') {

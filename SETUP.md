@@ -155,6 +155,10 @@ Default model names change as providers release new ones; set the model explicit
 | `GET`, `POST /auth/invites/:token` | invite link | Describe, or accept with `{ name, email, password }` |
 | `PATCH /auth/me`, `POST /auth/password` | member | `{ name }`; `{ current, next }` |
 | `GET /admin/users`, `POST /admin/invites`, `DELETE /admin/invites/:id`, `PATCH`/`DELETE /admin/users/:id`, `POST /admin/users/:id/reset` | admin | Manage people and invites |
+| `GET /api/recordings` | member | Recordings the user may see: meetings they were in, or all for admins |
+| `GET /api/recordings/:id` | member | One recording with its transcript lines, notes, people, and files |
+| `GET /api/recordings/:id/files/:name` | member | A file listed in the manifest, with byte ranges; `?download` saves it |
+| `DELETE /api/recordings/:id` | admin | Deletes a finished recording from the server |
 | `GET /rooms/:room` | none | Who is in a meeting, and whether guests may join yet |
 | `POST /tokens` | member, or guest for an open meeting | Body `{ room, name }`. Scripts with `API_KEY` may also pass `identity`, `ttlSec`, `canPublish`, `canSubscribe` |
 | `GET /stats` | member | Rooms, projected Mbps, worker counters, free disk |

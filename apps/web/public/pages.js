@@ -97,6 +97,8 @@ function renderMe(view) {
   $('#appbar-me').title = user ? `${user.name} · ${user.email}` : '';
   $('#appbar-me').hidden = !user;
   $('#appbar-settings').hidden = !user;
+  $('#appbar-recordings').hidden = !user;
+  $('#appbar-recordings').classList.toggle('active', view === 'recordings' || view === 'recording');
   // Guests on a meeting page may want to sign in; the auth pages already are that.
   $('#appbar-signin').hidden = Boolean(user) || ['signin', 'setup', 'invite'].includes(view);
   for (const el of document.querySelectorAll('[data-admin]')) el.hidden = user?.role !== 'admin';
