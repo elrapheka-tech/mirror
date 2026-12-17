@@ -33,6 +33,8 @@ static void on_message(json_t *msg) {
         err = room_api_close_participant(params, &result);
     else if (strcmp(method, "setViewerPrefs") == 0)
         err = room_api_set_viewer_prefs(params, &result);
+    else if (strcmp(method, "setPresenter") == 0)
+        err = room_api_set_presenter(params, &result);
     else if (strcmp(method, "getStats") == 0) err = room_api_get_stats(params, &result);
     else err = "unknown method";
     if (id >= 0) ipc_reply(id, err, &result);

@@ -669,16 +669,15 @@ select.input {
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: linear-gradient(180deg, #737ee0, #535fcb);
+  background: linear-gradient(180deg, #7681e3, #4f5bc8);
   color: #fff;
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 22%),
     0 1px 2px rgb(0 0 0 / 15%);
 }
-.brand-mark .icon {
-  width: 14px;
-  height: 14px;
-  stroke-width: 2.2;
+.brand-mark .logo {
+  width: 18px;
+  height: 18px;
 }
 /* ---------- app bar ---------- */
 
@@ -1603,9 +1602,16 @@ select.input {
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: var(--r-lg);
-  background: var(--accent);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #7681e3, #4f5bc8);
   color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 22%),
+    0 1px 3px rgb(0 0 0 / 15%);
+}
+.auth-mark .logo {
+  width: 32px;
+  height: 32px;
 }
 .auth-card h1 {
   font-size: 24px;
@@ -2557,36 +2563,124 @@ select.input {
   transform: scaleX(-1);
 }
 
+.screen-full {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: rgb(0 0 0 / 52%);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  cursor: pointer;
+}
+.screen-full .when-on,
+.screen-full[aria-pressed='true'] .when-off {
+  display: none;
+}
+.screen-full[aria-pressed='true'] .when-on {
+  display: block;
+}
+.tile.screen.mine .screen-full,
+#call.presenting .tile.screen:not(.featured) .screen-full {
+  display: none;
+}
+.tile.screen:fullscreen {
+  border-radius: 0;
+}
+.tile.screen:fullscreen .label {
+  display: none;
+}
+.tb.unavailable .icon {
+  opacity: 0.45;
+}
+
+/* A shared screen: letterboxed, never cropped or mirrored. */
+.tile.screen {
+  background: #0b0b0d;
+}
+.tile.screen video {
+  object-fit: contain;
+}
+.tile.screen.mine video {
+  opacity: 0.25;
+  filter: blur(2px);
+}
+.screen-card {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 16px;
+  color: #f5f5f6;
+  text-align: center;
+}
+.screen-card[hidden] {
+  display: none;
+}
+.screen-card span {
+  color: #a1a1aa;
+  font-size: 13.5px;
+}
+.screen-card .btn {
+  margin-top: 8px;
+}
+.screen-card-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 8%);
+  color: #f5f5f6;
+}
+#call.presenting .tile.screen:not(.featured) .screen-card {
+  display: none;
+}
+
 /* Speaker view: one large tile, the rest in a strip underneath. */
-#call.layout-speaker #grid {
+#call.layout-speaker #grid,
+#call.presenting #grid {
   --strip-h: 96px;
   display: flex;
   flex-wrap: wrap;
   align-content: stretch;
   justify-content: center;
 }
-#call.layout-speaker .tile {
+#call.layout-speaker .tile,
+#call.presenting .tile {
   flex: 1 1 0;
   max-width: 172px;
   height: var(--strip-h);
   aspect-ratio: auto;
 }
-#call.layout-speaker .tile.featured {
+#call.layout-speaker .tile.featured,
+#call.presenting .tile.featured {
   order: -1;
   flex: 0 0 100%;
   max-width: none;
   height: calc(100% - var(--strip-h) - var(--gap));
 }
-#call.layout-speaker #grid.solo .tile.featured {
+#call.layout-speaker #grid.solo .tile.featured,
+#call.presenting #grid.solo .tile.featured {
   height: 100%;
 }
-#call.layout-speaker .tile:not(.featured) .avatar span {
+#call.layout-speaker .tile:not(.featured) .avatar span,
+#call.presenting .tile:not(.featured) .avatar span {
   width: 36px;
   min-width: 0;
   font-size: 13px;
   box-shadow: none;
 }
-#call.layout-speaker .tile:not(.featured) .label {
+#call.layout-speaker .tile:not(.featured) .label,
+#call.presenting .tile:not(.featured) .label {
   left: 6px;
   bottom: 6px;
   padding: 2px 6px;
@@ -3291,7 +3385,8 @@ select.input {
   .toasts {
     bottom: 76px;
   }
-  #call.layout-speaker #grid {
+  #call.layout-speaker #grid,
+  #call.presenting #grid {
     --strip-h: 68px;
   }
 }

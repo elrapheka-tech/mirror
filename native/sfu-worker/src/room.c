@@ -26,6 +26,7 @@
 #define NEW_SPEAKER_WINDOW_MS 1000
 #define VIDEO_TS_STEP 3000 /* ~33 ms at 90 kHz, inserted when a slot switches source */
 #define AUDIO_TS_STEP 960  /* 20 ms at 48 kHz */
+#define SCREEN_REMB_BPS 1500000 /* extra send budget a presenter gets for the shared screen */
 /* Retransmitted packets are queued with CC=1 in the first byte so the send path knows not to
  * record them in history again; the bit is cleared before encryption. */
 #define RTX_MARK 0x01
@@ -112,6 +113,12 @@ struct participant {
     rx_stats_t vstats;
     bool video_seen;
     uint64_t last_pli_ms;
+    /* Screen share: a second video stream, told apart from the camera by its SSRC. */
+    uint32_t screen_ssrc;
+    rx_stats_t sstats;
+    bool screen_seen;
+    uint64_t last_screen_pli_ms;
+    ivf_writer_t *rec_screen;
     double level_avg;
     uint64_t last_voice_ms;
     uint64_t speech_start_ms;
@@ -122,6 +129,7 @@ struct participant {
     uint8_t sub_video_pt;
     slot_t vslot[MAX_VSLOTS];
     slot_t aslot[MAX_ASLOTS];
+    slot_t sslot; /* the presenter's screen; ssrc 0 when this client cannot show one */
     char pins[MAX_PINS][ID_MAX];
     int npins;
     int page;
@@ -151,6 +159,7 @@ struct room {
     int nmembers;
     int members_cap;
     participant_t **order; /* video priority, rebuilt every tick */
+    participant_t *presenter; /* sharing their screen, or NULL */
     participant_t *audio_sel[MAX_ASLOTS];
     int naudio_sel;
     rec_track_t *tracks;
@@ -374,6 +383,21 @@ static void request_keyframe(participant_t *p) {
     send_rtcp(p, b, rtcp_build_pli(b, SERVER_SSRC, p->vstats.ssrc));
 }
 
+static void request_screen_keyframe(participant_t *p) {
+    if (!p || !p->srtp_ready || !p->sstats.init) return;
+    uint64_t now = now_ms();
+    if (now - p->last_screen_pli_ms < KEYFRAME_MIN_INTERVAL_MS) return;
+    p->last_screen_pli_ms = now;
+    uint8_t b[16];
+    send_rtcp(p, b, rtcp_build_pli(b, SERVER_SSRC, p->sstats.ssrc));
+}
+
+/* Asks the source of a subscriber's slot for a keyframe on the stream that slot carries. */
+static void request_slot_keyframe(participant_t *s, slot_t *slot) {
+    if (slot == &s->sslot) request_screen_keyframe(slot->src);
+    else request_keyframe(slot->src);
+}
+
 /* ---------- speaker state ---------- */
 
 static bool is_speaking(const participant_t *p, uint64_t now) {
@@ -406,8 +430,10 @@ static void add_track(room_t *r, participant_t *p, const char *kind, const char 
 
 static void close_recorders(participant_t *p) {
     ivf_close(p->rec_video);
+    ivf_close(p->rec_screen);
     ogg_close(p->rec_audio);
     p->rec_video = NULL;
+    p->rec_screen = NULL;
     p->rec_audio = NULL;
 }
 
@@ -433,11 +459,21 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
     pacer_enqueue(&s->pacer, PRIO_AUDIO, out, n, now);
 }
 
+/* One tile (a two-person call) keeps every temporal layer. A grid stays at layers 0-1
+ * (15 fps). Congestion drops to layer 0 (7.5 fps). */
+static int camera_max_tid(const participant_t *s) {
+    int active = 0;
+    for (int i = 0; i < MAX_VSLOTS; i++) {
+        if (s->vslot[i].src) active++;
+    }
+    return s->congestion >= 1 ? 0 : active <= 1 ? 2 : 1;
+}
+
 static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
-                          const vpx_desc_t *d, uint64_t now) {
+                          const vpx_desc_t *d, int max_tid, uint64_t now) {
     if (slot->need_keyframe) {
         if (!(d->start_of_frame && d->keyframe)) {
-            request_keyframe(slot->src);
+            request_slot_keyframe(s, slot);
             return;
         }
         slot->need_keyframe = false;
@@ -448,13 +484,6 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     }
     if (d->start_of_frame) slot->frame_key = d->keyframe;
 
-    /* One tile (a two-person call) keeps every temporal layer. A grid stays at
-     * layers 0-1 (15 fps). Congestion drops to layer 0 (7.5 fps). */
-    int active = 0;
-    for (int i = 0; i < MAX_VSLOTS; i++) {
-        if (s->vslot[i].src) active++;
-    }
-    int max_tid = s->congestion >= 1 ? 0 : active <= 1 ? 2 : 1;
     if (d->tid > max_tid) {
         slot->seq_off--;
         if (d->start_of_frame) slot->pid_off--;
@@ -552,10 +581,51 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         for (int k = 0; k < MAX_VSLOTS; k++) {
             slot_t *slot = &s->vslot[k];
             if (slot->src == p && !slot->paused) {
-                forward_video(s, slot, pkt, &d, now);
+                forward_video(s, slot, pkt, &d, camera_max_tid(s), now);
                 break;
             }
         }
+    }
+}
+
+static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
+    room_t *r = p->room;
+    uint16_t gap = rx_stats_update(&p->sstats, pkt->ssrc, pkt->seq);
+    if (gap > 0 && gap <= 16) {
+        uint16_t missing[16];
+        for (uint16_t i = 0; i < gap; i++) missing[i] = (uint16_t)(pkt->seq - gap + i);
+        uint8_t b[96];
+        send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
+    }
+    vpx_desc_t d;
+    bool ok = r->vp9 ? vp9_parse(pkt->payload, pkt->payload_len, &d)
+                     : vp8_parse(pkt->payload, pkt->payload_len, &d);
+    if (!ok) return;
+    if (!p->screen_seen) {
+        p->screen_seen = true;
+        request_screen_keyframe(p);
+    }
+    /* Only the presenter's screen counts; a stale share still in flight is dropped. */
+    if (r->presenter != p) return;
+
+    if (r->record) {
+        if (!p->rec_screen) {
+            char path[512];
+            /* Each share is its own file; a presenter may share several times per recording. */
+            snprintf(path, sizeof(path), "%s/%s-screen-%llu.ivf", r->record_dir, p->id,
+                     (unsigned long long)wall_ms());
+            if ((p->rec_screen = ivf_open(path, r->vp9))) add_track(r, p, "screen", path);
+        }
+        ivf_push(p->rec_screen, pkt, &d);
+        if (ivf_wants_keyframe(p->rec_screen)) request_screen_keyframe(p);
+    }
+
+    for (int i = 0; i < r->nmembers; i++) {
+        participant_t *s = r->members[i];
+        if (s == p || !s->srtp_ready || s->hidden || s->sslot.src != p) continue;
+        /* A shared screen keeps its full frame rate unless the viewer is badly congested:
+         * slides and text matter more than camera motion. */
+        forward_video(s, &s->sslot, pkt, &d, s->congestion >= 2 ? 0 : 2, now);
     }
 }
 
@@ -566,6 +636,7 @@ static slot_t *slot_by_ssrc(participant_t *s, uint32_t ssrc) {
         if (s->vslot[k].ssrc == ssrc) return &s->vslot[k];
     for (int k = 0; k < MAX_ASLOTS; k++)
         if (s->aslot[k].ssrc == ssrc) return &s->aslot[k];
+    if (s->sslot.ssrc && s->sslot.ssrc == ssrc) return &s->sslot;
     return NULL;
 }
 
@@ -612,6 +683,7 @@ static void handle_rtcp(participant_t *p, uint8_t *buf, size_t len, uint64_t now
                 uint32_t lsr = (rd32(pk + 8) << 16) | (rd32(pk + 12) >> 16);
                 rx_stats_t *st = ssrc == p->vstats.ssrc   ? &p->vstats
                                  : ssrc == p->astats.ssrc ? &p->astats
+                                 : (p->sstats.init && ssrc == p->sstats.ssrc) ? &p->sstats
                                                           : NULL;
                 if (st) {
                     st->lsr = lsr;
@@ -636,7 +708,7 @@ static void handle_rtcp(participant_t *p, uint8_t *buf, size_t len, uint64_t now
             if ((fmt == 1 && plen >= 12) || (fmt == 4 && plen >= 20)) {
                 uint32_t media = fmt == 1 ? rd32(pk + 8) : rd32(pk + 12);
                 slot_t *slot = slot_by_ssrc(p, media);
-                if (slot && slot->src) request_keyframe(slot->src);
+                if (slot && slot->src) request_slot_keyframe(p, slot);
             } else if (fmt == 15 && plen >= 20 && memcmp(pk + 12, "REMB", 4) == 0) {
                 uint8_t exp = pk[17] >> 2;
                 uint32_t mantissa = ((uint32_t)(pk[17] & 0x03) << 16) | rd16(pk + 18);
@@ -664,7 +736,9 @@ static void clear_slot_refs(room_t *r, participant_t *gone) {
                 s->aslot[k].src = NULL;
                 s->slots_dirty = true;
             }
+        if (s->sslot.src == gone) s->sslot.src = NULL;
     }
+    if (r->presenter == gone) r->presenter = NULL;
     for (int k = 0; k < r->naudio_sel; k++)
         if (r->audio_sel[k] == gone) {
             memmove(&r->audio_sel[k], &r->audio_sel[k + 1],
@@ -756,6 +830,7 @@ static void on_dtls_connected(participant_t *p) {
     }
     p->srtp_ready = true;
     for (int k = 0; k < MAX_VSLOTS; k++) p->vslot[k].need_keyframe = true;
+    p->sslot.need_keyframe = true;
     sbuf_t sb;
     sb_init(&sb);
     sb_puts(&sb, "{\"participantId\":");
@@ -810,7 +885,10 @@ void room_on_packet(const struct sockaddr *from, uint8_t *buf, size_t len) {
     rtp_pkt_t pkt;
     if (!rtp_parse(buf, (size_t)l, &pkt)) return;
     if (p->pub_audio_pt && pkt.pt == p->pub_audio_pt) on_audio(p, &pkt, now);
-    else if (p->pub_video_pt && pkt.pt == p->pub_video_pt) on_video(p, &pkt, now);
+    else if (p->pub_video_pt && pkt.pt == p->pub_video_pt) {
+        if (p->screen_ssrc && pkt.ssrc == p->screen_ssrc) on_screen(p, &pkt, now);
+        else on_video(p, &pkt, now);
+    }
     /* Send now. Waiting for the 5 ms timer makes the tail of a frame burst miss the queue bound. */
     room_tick_pacer();
 }
@@ -1020,6 +1098,16 @@ static void assign_video(room_t *r, participant_t *s, uint64_t now) {
     }
 }
 
+/* Points a subscriber's screen slot at the room's presenter (nobody for the presenter). */
+static void assign_screen(room_t *r, participant_t *s) {
+    participant_t *want = s->sslot.ssrc && r->presenter != s ? r->presenter : NULL;
+    if (s->sslot.src == want) return;
+    s->sslot.src = want;
+    s->sslot.need_keyframe = true;
+    s->sslot.paused = false;
+    if (want) request_screen_keyframe(want);
+}
+
 static void emit_slots(participant_t *s, uint64_t now) {
     if (!s->slots_dirty || now - s->slots_sent_ms < EVENT_MIN_INTERVAL_MS) return;
     sbuf_t sb;
@@ -1102,6 +1190,7 @@ void room_tick_100ms(void) {
             participant_t *s = r->members[k];
             assign_audio(r, s);
             assign_video(r, s, now);
+            assign_screen(r, s);
             emit_slots(s, now);
         }
     }
@@ -1120,16 +1209,23 @@ void room_tick_1s(void) {
         if (!p->srtp_ready) continue;
 
         uint8_t b[256];
-        rtcp_report_t blocks[2];
+        rtcp_report_t blocks[3];
         int nb = 0;
         if (rx_stats_report(&p->astats, now, &blocks[nb])) nb++;
         if (rx_stats_report(&p->vstats, now, &blocks[nb])) nb++;
+        bool sharing = p->room->presenter == p && p->sstats.init;
+        if (sharing && rx_stats_report(&p->sstats, now, &blocks[nb])) nb++;
         if (nb) {
             size_t n = rtcp_build_rr(b, SERVER_SSRC, blocks, nb);
-            if (p->vstats.init) {
-                uint32_t ssrc = p->vstats.ssrc;
-                n += rtcp_build_remb(b + n, SERVER_SSRC, (uint64_t)g_cfg.publisher_remb_bps, &ssrc,
-                                     1);
+            /* REMB caps the total for the SSRCs it lists, so a presenter's budget grows by
+             * the screen's share. */
+            uint32_t ssrcs[2];
+            int ns = 0;
+            if (p->vstats.init) ssrcs[ns++] = p->vstats.ssrc;
+            if (sharing) ssrcs[ns++] = p->sstats.ssrc;
+            if (ns) {
+                uint64_t bps = (uint64_t)g_cfg.publisher_remb_bps + (sharing ? SCREEN_REMB_BPS : 0);
+                n += rtcp_build_remb(b + n, SERVER_SSRC, bps, ssrcs, ns);
             }
             send_rtcp(p, b, n);
         }
@@ -1243,6 +1339,7 @@ const char *room_api_create_participant(const json_t *params, sbuf_t *out) {
     p->pub_audio_pt = (uint8_t)json_get_num(pub, "audioPt", 0);
     p->pub_video_pt = (uint8_t)json_get_num(pub, "videoPt", 0);
     p->audio_level_ext = (uint8_t)json_get_num(pub, "audioLevelExtId", 0);
+    p->screen_ssrc = (uint32_t)json_get_num(pub, "screenSsrc", 0);
     p->sub_audio_pt = (uint8_t)json_get_num(sub, "audioPt", 0);
     p->sub_video_pt = (uint8_t)json_get_num(sub, "videoPt", 0);
     for (int k = 0; k < MAX_VSLOTS; k++) {
@@ -1260,6 +1357,12 @@ const char *room_api_create_participant(const json_t *params, sbuf_t *out) {
         s->last_seq = (uint16_t)rand32();
         s->last_ts = rand32();
     }
+    p->sslot.ssrc = (uint32_t)json_get_num(sub, "screenSsrc", 0);
+    p->sslot.last_seq = (uint16_t)rand32();
+    p->sslot.last_ts = rand32();
+    p->sslot.last_pid = (uint16_t)(rand32() & 0x7FFF);
+    p->sslot.last_tl0 = (uint8_t)rand32();
+    p->sslot.need_keyframe = true;
     pacer_init(&p->pacer, g_cfg.start_bps);
     if (dtls_conn_init(&p->dtls, p) != 0) {
         dtls_conn_free(&p->dtls);
@@ -1296,8 +1399,32 @@ const char *room_api_set_viewer_prefs(const json_t *params, sbuf_t *out) {
             s->vslot[k].need_keyframe = true;
             request_keyframe(s->vslot[k].src);
         }
+        if (s->sslot.src) {
+            s->sslot.need_keyframe = true;
+            request_screen_keyframe(s->sslot.src);
+        }
     }
     s->hidden = hidden;
+    return NULL;
+}
+
+/* Sets who is sharing their screen; viewers' screen slots follow on the next tick. */
+const char *room_api_set_presenter(const json_t *params, sbuf_t *out) {
+    room_t *r = find_room(json_get_str(params, "roomId", ""));
+    if (!r) return "unknown room";
+    const char *id = json_get_str(params, "participantId", NULL);
+    participant_t *p = id ? find_participant(id) : NULL;
+    if (id && (!p || p->room != r)) return "unknown participant";
+    if (r->presenter && r->presenter != p) {
+        /* Close the old presenter's screen file so a later share starts a fresh one. */
+        ivf_close(r->presenter->rec_screen);
+        r->presenter->rec_screen = NULL;
+    }
+    r->presenter = p;
+    if (p) {
+        p->screen_seen = false;
+        request_screen_keyframe(p);
+    }
     return NULL;
 }
 

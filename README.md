@@ -7,6 +7,8 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 ## What you get
 
 - Browser client at `/`: a lobby with camera preview, mic level, and camera, microphone, and speaker pickers; in the call, mute, camera, raise hand, reactions, pin, paging, grid or speaker view, in-call chat, a connection quality indicator, and keyboard shortcuts (press `?` in a call).
+- Screen sharing from desktop browsers, with the shared tab's or computer's sound when the browser offers it (Chrome and Edge do for tabs, and for the whole system on Windows). The sound is mixed with the presenter's mic, so muting the mic leaves it playing. One person presents at a time; presenting takes over from whoever was sharing. Viewers, phones included, see the screen large with cameras in a strip, and can open it full screen. Phone and tablet browsers cannot capture their own screen, so the Present button there explains that instead. A recording keeps each share as its own file, and the room video switches to a screen-and-cameras layout while someone presents.
+- A chime when someone raises their hand.
 - Light and dark themes that follow the operating system, with a manual toggle. The call view is always dark.
 - Recording is off when a meeting starts. Any participant can start or stop it from the call, and everyone sees a Recording badge and a notice while it runs.
 - Email and password accounts, invite only. The first account, made on first visit, is the admin. Admins invite people with one-time links, make password reset links, and change roles under Settings > People. Mirror sends no email: an admin copies the link to the person.

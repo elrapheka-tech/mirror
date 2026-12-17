@@ -22,13 +22,23 @@ export interface CreateParticipantParams {
     audioPt: number;
     videoPt: number;
     audioLevelExtId: number;
+    /** SSRC of the screen-share stream from the offer; 0 when the client cannot share. */
+    screenSsrc: number;
   };
   sub: {
     audioPt: number;
     videoPt: number;
     audioSsrcs: number[];
     videoSsrcs: number[];
+    /** SSRC the presenter's screen is forwarded on; 0 when the client cannot receive one. */
+    screenSsrc: number;
   };
+}
+
+export interface PresenterParams {
+  roomId: string;
+  /** Who is sharing their screen, or null when nobody is. */
+  participantId: string | null;
 }
 
 export interface ViewerPrefsParams {
@@ -40,7 +50,7 @@ export interface ViewerPrefsParams {
 
 export interface RecordedTrack {
   participantId: string;
-  kind: 'audio' | 'video';
+  kind: 'audio' | 'video' | 'screen';
   path: string;
   codec: 'opus' | VideoCodec;
   /** Wall-clock time of the first packet written, ms since epoch. */
@@ -77,6 +87,7 @@ export interface WorkerMethods {
   createParticipant: { params: CreateParticipantParams; result: Record<string, never> };
   closeParticipant: { params: { participantId: string }; result: Record<string, never> };
   setViewerPrefs: { params: ViewerPrefsParams; result: Record<string, never> };
+  setPresenter: { params: PresenterParams; result: Record<string, never> };
   getStats: { params: Record<string, never>; result: WorkerStats };
 }
 

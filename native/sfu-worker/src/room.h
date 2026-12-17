@@ -39,4 +39,5 @@ const char *room_api_set_recording(const json_t *params, sbuf_t *out);
 const char *room_api_create_participant(const json_t *params, sbuf_t *out);
 const char *room_api_close_participant(const json_t *params, sbuf_t *out);
 const char *room_api_set_viewer_prefs(const json_t *params, sbuf_t *out);
+const char *room_api_set_presenter(const json_t *params, sbuf_t *out);
 const char *room_api_get_stats(const json_t *params, sbuf_t *out);

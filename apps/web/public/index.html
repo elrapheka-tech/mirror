@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)" />
     <title>Mirror</title>
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
     <link rel="preload" href="/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <script src="/theme.js"></script>
@@ -17,7 +17,7 @@
       <header class="appbar">
         <a class="brand" href="/" data-link translate="no">
           <span class="brand-mark" aria-hidden="true"
-            ><svg class="icon"><use href="/icons.svg#video" /></svg
+            ><svg class="logo"><use href="/icons.svg#logo" /></svg
           ></span>
           Mirror
         </a>
@@ -95,7 +95,7 @@
 
       <main id="view-signin" class="view auth" hidden>
         <form id="signin-form" class="auth-card" novalidate>
-          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <span class="auth-mark" aria-hidden="true"><svg class="logo"><use href="/icons.svg#logo" /></svg></span>
           <h1>Sign in to Mirror</h1>
           <p class="auth-lede">Use the email and password from your invite.</p>
           <div class="field">
@@ -114,7 +114,7 @@
 
       <main id="view-setup" class="view auth" hidden>
         <form id="setup-form" class="auth-card" novalidate>
-          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <span class="auth-mark" aria-hidden="true"><svg class="logo"><use href="/icons.svg#logo" /></svg></span>
           <h1>Set up Mirror</h1>
           <p class="auth-lede">Create the first account. It becomes the admin, who invites everyone else.</p>
           <div class="field">
@@ -142,7 +142,7 @@
 
       <main id="view-invite" class="view auth" hidden>
         <form id="invite-form" class="auth-card" novalidate>
-          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <span class="auth-mark" aria-hidden="true"><svg class="logo"><use href="/icons.svg#logo" /></svg></span>
           <h1>Join your team on Mirror</h1>
           <p class="auth-lede" id="invite-lede">Create your account to start and join meetings.</p>
           <div id="invite-fields">
@@ -668,6 +668,26 @@
       <div class="stage">
         <div class="grid-wrap">
           <section id="grid" aria-label="Video tiles">
+            <div class="tile screen" id="screen-wrap" hidden>
+              <video id="screen-video" autoplay playsinline muted aria-label="Shared screen"></video>
+              <video id="screen-self" autoplay playsinline muted aria-hidden="true" hidden></video>
+              <div class="screen-card" id="screen-card" hidden>
+                <span class="screen-card-icon" aria-hidden="true">
+                  <svg class="icon lg"><use href="/icons.svg#screen-share" /></svg>
+                </span>
+                <strong>You're presenting to everyone</strong>
+                <span>Others see your screen in place of the grid.</span>
+                <button type="button" id="screen-stop" class="btn btn-sm btn-danger">Stop presenting</button>
+              </div>
+              <span class="label" aria-hidden="true">
+                <svg class="icon xs"><use href="/icons.svg#screen-share" /></svg>
+                <span class="name" id="screen-name"></span>
+              </span>
+              <button type="button" id="screen-full" class="screen-full" aria-label="Full screen" title="Full screen">
+                <svg class="icon sm when-off" aria-hidden="true"><use href="/icons.svg#maximize" /></svg>
+                <svg class="icon sm when-on" aria-hidden="true"><use href="/icons.svg#minimize" /></svg>
+              </button>
+            </div>
             <div class="tile self" id="self-wrap">
               <video id="self" muted autoplay playsinline aria-label="Your camera"></video>
               <div class="avatar" id="self-avatar" aria-hidden="true"><span></span></div>
@@ -780,6 +800,17 @@
             >
               <svg class="icon when-on" aria-hidden="true"><use href="/icons.svg#video" /></svg>
               <svg class="icon when-off" aria-hidden="true"><use href="/icons.svg#video-off" /></svg>
+            </button>
+            <button
+              type="button"
+              id="toggle-screen"
+              class="tb accent-when-pressed"
+              aria-pressed="false"
+              aria-label="Present your screen"
+              data-tip="Present screen"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="/icons.svg#screen-share" /></svg>
             </button>
             <span class="tb-sep" aria-hidden="true"></span>
             <button

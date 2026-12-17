@@ -25,6 +25,8 @@ export type ClientMessage =
   | { type: 'chat'; text: string }
   /** Ask the server to start or stop recording the room. Any participant may ask. */
   | { type: 'record'; on: boolean }
+  /** Start or stop sharing your screen. Starting takes over from anyone already sharing. */
+  | { type: 'screen'; on: boolean }
   | { type: 'leave' };
 
 export type ErrorCode =
@@ -42,8 +44,12 @@ export type ServerMessage =
       participantId: string;
       roomId: string;
       sdp: string;
-      /** Offer mids of the receive-only transceivers, in slot order. */
-      slotMids: { video: string[]; audio: string[] };
+      /** Offer mids of the receive-only transceivers, in slot order. `screen` carries the shared screen. */
+      slotMids: { video: string[]; audio: string[]; screen: string | null };
+      /** False when this client's offer had no screen-share send section. */
+      canShareScreen: boolean;
+      /** Who is sharing their screen when you join, or null. */
+      presenter: string | null;
       participants: ParticipantInfo[];
       recording: boolean;
       /** False when an admin has turned recording off for this server. */
@@ -63,4 +69,6 @@ export type ServerMessage =
   | { type: 'chat'; id: string; name: string; text: string; at: number }
   /** Recording started or stopped by participant `id`, whose display name is `by`. */
   | { type: 'recording'; on: boolean; id: string; by: string; transcribing: boolean }
+  /** `id` started sharing their screen, or null when sharing stopped. Sent to everyone. */
+  | { type: 'screen'; id: string | null }
   | { type: 'error'; code: ErrorCode; message: string };

@@ -36,6 +36,8 @@ interface Participant {
   identity: string;
   name: string;
   guest: boolean;
+  /** The client offered a screen-share stream the worker can tell apart from the camera. */
+  canShare: boolean;
   roomId: string;
   conn: Connection;
   cameraOn: boolean;
@@ -59,6 +61,8 @@ interface Room {
   recordRoster: Roster;
   /** Set while a start or stop is in flight, so overlapping requests are dropped. */
   recordBusy: boolean;
+  /** Who is sharing their screen. One at a time: a new share takes over. */
+  presenter: string | null;
   participants: Map<string, Participant>;
   startedAt: number;
   emptyTimer: NodeJS.Timeout | null;
@@ -159,6 +163,7 @@ export class RoomManager {
         recordStartedAt: 0,
         recordRoster: {},
         recordBusy: false,
+        presenter: null,
         participants: new Map(),
         startedAt: Date.now(),
         emptyTimer: null,
@@ -218,6 +223,7 @@ export class RoomManager {
     };
     const audioSsrcs = Array.from({ length: AUDIO_SLOTS }, ssrc);
     const videoSsrcs = Array.from({ length: VIDEO_SLOTS }, ssrc);
+    const screenSsrc = plan.recvScreen ? ssrc() : 0;
 
     await room.worker.request('createParticipant', {
       roomId: room.id,
@@ -229,8 +235,9 @@ export class RoomManager {
         audioPt: claims.canPublish ? plan.audioPt : 0,
         videoPt: claims.canPublish ? plan.pubVideoPt : 0,
         audioLevelExtId: plan.audioLevelExtId,
+        screenSsrc: claims.canPublish && plan.pubScreen ? plan.pubScreen.ssrc : 0,
       },
-      sub: { audioPt: plan.audioPt, videoPt: plan.subVideoPt, audioSsrcs, videoSsrcs },
+      sub: { audioPt: plan.audioPt, videoPt: plan.subVideoPt, audioSsrcs, videoSsrcs, screenSsrc },
     });
 
     const answer = buildAnswer({
@@ -243,6 +250,7 @@ export class RoomManager {
       port: room.worker.port,
       audioSsrcs,
       videoSsrcs,
+      screenSsrc,
     });
 
     const participant: Participant = {
@@ -250,6 +258,7 @@ export class RoomManager {
       identity: claims.sub,
       name: claims.name || claims.sub,
       guest: claims.guest === true,
+      canShare: claims.canPublish && plan.pubScreen !== null,
       roomId: room.id,
       conn,
       cameraOn: true,
@@ -269,7 +278,13 @@ export class RoomManager {
       participantId: id,
       roomId: room.id,
       sdp: answer,
-      slotMids: { video: plan.recvVideo.map((m) => m.mid), audio: plan.recvAudio.map((m) => m.mid) },
+      slotMids: {
+        video: plan.recvVideo.map((m) => m.mid),
+        audio: plan.recvAudio.map((m) => m.mid),
+        screen: plan.recvScreen?.mid ?? null,
+      },
+      canShareScreen: participant.canShare,
+      presenter: room.presenter,
       participants: others,
       recording: room.record,
       recordingAllowed: this.settings.get().recordingEnabled && !participant.guest,
@@ -301,6 +316,28 @@ export class RoomManager {
     if (!found || found.participant.micOn === on) return;
     found.participant.micOn = on;
     this.broadcast(found.room, { type: 'mic', id: participantId, on });
+  }
+
+  /** Starts or stops screen sharing. Starting takes over from whoever was sharing. */
+  async setScreen(participantId: string, on: boolean): Promise<void> {
+    const found = this.inRoom(participantId);
+    if (!found) return;
+    const { participant, room } = found;
+    if (on && !participant.canShare) {
+      participant.conn.send({ type: 'error', code: 'bad_request', message: 'This browser cannot share its screen in this meeting.' });
+      return;
+    }
+    const next = on ? participantId : room.presenter === participantId ? null : room.presenter;
+    if (next === room.presenter) return;
+    await this.setPresenter(room, next);
+  }
+
+  private async setPresenter(room: Room, presenter: string | null): Promise<void> {
+    room.presenter = presenter;
+    await room.worker.request('setPresenter', { roomId: room.id, participantId: presenter }).catch((err) => {
+      console.error(`[signaling] setPresenter ${room.id} failed: ${(err as Error).message}`);
+    });
+    this.broadcast(room, { type: 'screen', id: presenter });
   }
 
   setHand(participantId: string, raised: boolean): void {
@@ -447,6 +484,8 @@ export class RoomManager {
       await room.worker.request('closeParticipant', { participantId }).catch(() => undefined);
     }
     this.broadcast(room, { type: 'participantLeft', id: participantId });
+    // The worker drops a departed presenter's stream itself; viewers still need telling.
+    if (room.presenter === participantId) await this.setPresenter(room, null);
     if (room.participants.size === 0 && !room.emptyTimer) {
       room.emptyTimer = setTimeout(() => void this.endRoom(room), this.config.roomEmptyTimeoutMs);
     }

@@ -18,8 +18,8 @@ export interface ManifestFile {
   name: string;
   /** The participant for a "person" file; empty for the room file. */
   participantId: string;
-  /** "person" is one participant's own audio and video. "av" / "audio" / "video" describe the room file. "transcript" and "notes" come from the AI step. "raw" is an older unmuxed source. */
-  kind: 'person' | 'av' | 'audio' | 'video' | 'transcript' | 'notes' | 'raw';
+  /** "person" is one participant's own audio and video. "screen" is one screen share, video only. "av" / "audio" / "video" describe the room file. "transcript" and "notes" come from the AI step. "raw" is an older unmuxed source. */
+  kind: 'person' | 'screen' | 'av' | 'audio' | 'video' | 'transcript' | 'notes' | 'raw';
   bytes: number;
   sha256: string;
   /** Person files: when this participant's media starts, relative to the session start. */
@@ -73,6 +73,8 @@ const CELL_H = 360;
 const MAX_W = 1280;
 const MAX_H = 720;
 const ROOM_FPS = 15;
+/** With a screen share, the screen takes this much of the width and cameras share the rest. */
+const STAGE_W = 960;
 
 export async function readManifest(dir: string): Promise<Manifest | null> {
   try {
@@ -213,9 +215,11 @@ interface Piece {
   video?: RecordedTrack;
 }
 
+/** Camera and microphone tracks, one piece per participant. Screen shares are handled apart. */
 function groupTracks(tracks: RecordedTrack[]): Piece[] {
   const map = new Map<string, Piece>();
   for (const t of tracks) {
+    if (t.kind === 'screen') continue;
     let piece = map.get(t.participantId);
     if (!piece) {
       piece = { participantId: t.participantId };
@@ -255,6 +259,65 @@ interface TimedInput {
   index: number;
   offsetMs: number;
   durationMs: number;
+  /** Filter label to read instead of the input's own video, when it is split for two layouts. */
+  src?: string;
+}
+
+function videoIn(v: TimedInput): string {
+  return v.src ? `[${v.src}]` : `[${v.index}:v]`;
+}
+
+/**
+ * Presentation layout: the screen on the left, scaled to fit, and the cameras in a grid on the
+ * right. Screens are padded with black outside their share, and as only one person shares at a
+ * time, several shares merge into one stage by taking the brighter pixel.
+ */
+function buildPresentationFilter(
+  screens: TimedInput[],
+  videos: TimedInput[],
+  roomMs: number,
+): { chains: string[]; layout: string[]; labels: string[] } {
+  const chains: string[] = [];
+  const stageW = videos.length ? STAGE_W : MAX_W;
+  screens.forEach((s, i) => {
+    const tail = Math.max(0, roomMs - s.offsetMs - s.durationMs);
+    chains.push(
+      `${videoIn(s)}fps=${ROOM_FPS},scale=${stageW}:${MAX_H}:force_original_aspect_ratio=decrease,` +
+        `pad=${stageW}:${MAX_H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,setpts=PTS-STARTPTS,format=yuv420p,` +
+        `tpad=start_duration=${sec(s.offsetMs)}:stop_duration=${sec(tail)}:start_mode=add:stop_mode=add:color=black[s${i}]`,
+    );
+  });
+  let stage = 's0';
+  for (let i = 1; i < screens.length; i++) {
+    chains.push(`[${stage}][s${i}]blend=all_mode=lighten:shortest=0[st${i}]`);
+    stage = `st${i}`;
+  }
+  const labels = [stage];
+  const layout = ['0_0'];
+  if (videos.length) {
+    // Up to four cameras stack in one column; more go two across.
+    const stripW = MAX_W - STAGE_W;
+    const cols = videos.length <= 4 ? 1 : 2;
+    let cellW = even(stripW / cols);
+    let cellH = even((cellW * 9) / 16);
+    const rows = Math.ceil(videos.length / cols);
+    if (rows * cellH > MAX_H) {
+      cellH = even(MAX_H / rows);
+      cellW = even((cellH * 16) / 9);
+    }
+    const top = even((MAX_H - rows * cellH) / 2);
+    videos.forEach((v, i) => {
+      const tail = Math.max(0, roomMs - v.offsetMs - v.durationMs);
+      chains.push(
+        `${videoIn(v)}fps=${ROOM_FPS},scale=${cellW}:${cellH}:force_original_aspect_ratio=increase,` +
+          `crop=${cellW}:${cellH},setsar=1,setpts=PTS-STARTPTS,format=yuv420p,` +
+          `tpad=start_duration=${sec(v.offsetMs)}:stop_duration=${sec(tail)}:start_mode=add:stop_mode=add:color=black[c${i}]`,
+      );
+      labels.push(`c${i}`);
+      layout.push(`${STAGE_W + (i % cols) * cellW}_${top + Math.floor(i / cols) * cellH}`);
+    });
+  }
+  return { chains, layout, labels };
 }
 
 function buildFilter(
@@ -262,17 +325,45 @@ function buildFilter(
   audios: TimedInput[],
   shape: { cols: number; cellW: number; cellH: number },
   roomMs: number,
+  screens: TimedInput[] = [],
 ): string {
   const chains: string[] = [];
   const vlabels: string[] = [];
+  // With a screen share, the camera grid plays as usual and the presentation layout covers it
+  // only while someone shares. Each camera is split to feed both layouts.
+  const presenting = screens.length > 0;
+  const gridOut = presenting ? 'grid' : 'vout';
+  if (presenting) {
+    const pres = videos.map((v, i) => ({ ...v, src: `cp${i}` }));
+    videos.forEach((v, i) => chains.push(`[${v.index}:v]fps=${ROOM_FPS},split=2[cg${i}][cp${i}]`));
+    videos = videos.map((v, i) => ({ ...v, src: `cg${i}` }));
+    const p = buildPresentationFilter(screens, pres, roomMs);
+    chains.push(...p.chains);
+    if (p.labels.length === 1) {
+      chains.push(`[${p.labels[0]}]pad=${MAX_W}:${MAX_H}:(ow-iw)/2:0:color=black[pres]`);
+    } else {
+      chains.push(
+        `[${p.labels.join('][')}]xstack=inputs=${p.labels.length}:layout=${p.layout.join('|')}:fill=black:shortest=0,` +
+          `pad=${MAX_W}:${MAX_H}:0:0:color=black[pres]`,
+      );
+    }
+    const windows = screens
+      .map((s) => `between(t,${sec(s.offsetMs)},${sec(s.offsetMs + s.durationMs)})`)
+      .join('+');
+    if (videos.length) {
+      chains.push(`[grid][pres]overlay=0:0:enable='${windows}':eof_action=pass[vout]`);
+    } else {
+      chains.push(`[pres]null[vout]`);
+    }
+  }
   videos.forEach((v, i) => {
-    const label = videos.length === 1 ? 'vout' : `v${i}`;
+    const label = videos.length === 1 ? gridOut : `v${i}`;
     vlabels.push(label);
     const tail = Math.max(0, roomMs - v.offsetMs - v.durationMs);
     // Lower the frame rate first so every later filter handles half the frames.
     // Cover-crop matches the room page (object-fit: cover) inside a 16:9 cell.
     chains.push(
-      `[${v.index}:v]fps=${ROOM_FPS},scale=${shape.cellW}:${shape.cellH}:force_original_aspect_ratio=increase,` +
+      `${videoIn(v)}fps=${ROOM_FPS},scale=${shape.cellW}:${shape.cellH}:force_original_aspect_ratio=increase,` +
         `crop=${shape.cellW}:${shape.cellH},setsar=1,setpts=PTS-STARTPTS,format=yuv420p,` +
         `tpad=start_duration=${sec(v.offsetMs)}:stop_duration=${sec(tail)}:start_mode=add:stop_mode=add:color=black[${label}]`,
     );
@@ -285,7 +376,7 @@ function buildFilter(
         return `${col * shape.cellW}_${row * shape.cellH}`;
       })
       .join('|');
-    chains.push(`[${vlabels.join('][')}]xstack=inputs=${videos.length}:layout=${layout}:fill=black:shortest=0[vout]`);
+    chains.push(`[${vlabels.join('][')}]xstack=inputs=${videos.length}:layout=${layout}:fill=black:shortest=0[${gridOut}]`);
   }
 
   const alabels: string[] = [];
@@ -328,7 +419,9 @@ export async function finalizeRoom(input: FinalizeInput): Promise<Manifest> {
   const errors: string[] = [];
   const copied: RecordedTrack[] = [];
   const pieces = groupTracks(usable);
-  const t0 = pieces.length ? Math.min(...pieces.map(pieceStart)) : 0;
+  const screens = usable.filter((t) => t.kind === 'screen').sort((a, b) => a.startedAtMs - b.startedAtMs);
+  const starts = [...pieces.map(pieceStart), ...screens.map((s) => s.startedAtMs)];
+  const t0 = starts.length ? Math.min(...starts) : 0;
   const used = new Set<string>();
   for (const piece of pieces) {
     const name = personFileName(input.roster[piece.participantId]?.name, piece.participantId, used);
@@ -353,6 +446,21 @@ export async function finalizeRoom(input: FinalizeInput): Promise<Manifest> {
       copied.push(...[piece.video, piece.audio].filter((t): t is RecordedTrack => Boolean(t)));
     } catch (err) {
       errors.push(`${piece.participantId}: ${(err as Error).message}`);
+    }
+  }
+  for (const screen of screens) {
+    const name = personFileName(`${input.roster[screen.participantId]?.name ?? screen.participantId} screen`, screen.participantId, used);
+    try {
+      await spawnFfmpeg(
+        input.ffmpegPath,
+        ['-hide_banner', '-loglevel', 'error', '-y', '-i', screen.path, '-map', '0:v', '-c', 'copy', path.join(input.dir, name)],
+        10,
+      ).done;
+      const file = await describe(input.dir, name, screen.participantId, 'screen');
+      files.push({ ...file, offsetMs: screen.startedAtMs - t0, hasVideo: true, hasAudio: false });
+      copied.push(screen);
+    } catch (err) {
+      errors.push(`${screen.participantId} screen: ${(err as Error).message}`);
     }
   }
   if (pieces.length > 0 && files.length === 0) {
@@ -402,26 +510,28 @@ export function composeRoom(dir: string, ffmpegPath: string): ComposeJob {
   const done = (async (): Promise<Manifest> => {
     const manifest = await readManifest(dir);
     if (!manifest) throw new Error(`no manifest in ${dir}`);
-    const people = manifest.files.filter((f) => f.kind === 'person');
+    const people = manifest.files.filter((f) => f.kind === 'person' || f.kind === 'screen');
     const durations = await Promise.all(people.map((f) => probeDurationMs(ffmpegPath, path.join(dir, f.name))));
 
     const args = ['-hide_banner', '-loglevel', 'error', '-y'];
     const videos: TimedInput[] = [];
     const audios: TimedInput[] = [];
+    const screens: TimedInput[] = [];
     people.forEach((f, index) => {
       // One decoder thread per input: ten multi-threaded decoders would take every core.
       args.push('-threads', '1', '-i', path.join(dir, f.name));
       const timed = { index, offsetMs: f.offsetMs ?? 0, durationMs: durations[index] ?? 0 };
-      if (f.hasVideo) videos.push(timed);
+      if (f.kind === 'screen') screens.push(timed);
+      else if (f.hasVideo) videos.push(timed);
       if (f.hasAudio) audios.push(timed);
     });
     let roomMs = 0;
-    for (const item of [...videos, ...audios]) roomMs = Math.max(roomMs, item.offsetMs + item.durationMs);
+    for (const item of [...videos, ...audios, ...screens]) roomMs = Math.max(roomMs, item.offsetMs + item.durationMs);
     if (roomMs <= 0) roomMs = Math.max(1000, manifest.endedAt - manifest.startedAt);
 
     const shape = gridShape(videos.length);
-    args.push('-filter_complex', buildFilter(videos, audios, shape, roomMs), '-filter_complex_threads', '1');
-    if (videos.length) {
+    args.push('-filter_complex', buildFilter(videos, audios, shape, roomMs, screens), '-filter_complex_threads', '1');
+    if (videos.length || screens.length) {
       args.push('-map', '[vout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-threads', '1');
       args.push('-pix_fmt', 'yuv420p', '-r', String(ROOM_FPS));
     }
@@ -442,7 +552,8 @@ export function composeRoom(dir: string, ffmpegPath: string): ComposeJob {
         errors: [...m.errors, `room file: ${(err as Error).message}`],
       }));
     }
-    const kind: ManifestFile['kind'] = videos.length && audios.length ? 'av' : videos.length ? 'video' : 'audio';
+    const anyVideo = videos.length > 0 || screens.length > 0;
+    const kind: ManifestFile['kind'] = anyVideo && audios.length ? 'av' : anyVideo ? 'video' : 'audio';
     const room = await describe(dir, ROOM_FILE_NAME, '', kind);
     return updateManifest(dir, (m) => ({
       ...m,
@@ -517,12 +628,12 @@ export async function recoverIncompleteRooms(
     let startedAt = Infinity;
     let endedAt = 0;
     for (const name of names) {
-      const m = /^(.+)-(audio|video)\.(ogg|ivf)$/.exec(name);
+      const m = /^(.+?)-(audio|video|screen)(?:-\d+)?\.(ogg|ivf)$/.exec(name);
       if (!m) continue;
       const file = path.join(dir, name);
       const info = await stat(file);
-      const kind = m[2] as 'audio' | 'video';
-      if (kind === 'video') codec = await ivfCodec(file);
+      const kind = m[2] as 'audio' | 'video' | 'screen';
+      if (kind !== 'audio') codec = await ivfCodec(file);
       startedAt = Math.min(startedAt, info.birthtimeMs || info.mtimeMs);
       endedAt = Math.max(endedAt, info.mtimeMs);
       tracks.push({

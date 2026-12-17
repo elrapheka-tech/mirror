@@ -74,6 +74,14 @@ function freshCallState() {
     audioTransceivers: [],
     audioSender: null,
     videoSender: null,
+    screenSender: null,
+    /** Your own screen capture while you present. */
+    screenTrack: null,
+    /** While you share a tab's or the system's sound: it is mixed with your mic and sent in its place. */
+    screenMix: null,
+    /** Who is presenting their screen, or null. */
+    presenter: null,
+    canShare: false,
     qualityKey: '',
     /** id -> { cameraOn, micOn, handRaised } */
     presence: new Map(),
@@ -289,7 +297,9 @@ async function chooseDevice(kind, deviceId) {
   if (!isAudio) fresh.contentHint = 'detail';
   const sender = isAudio ? state.audioSender : state.videoSender;
   try {
-    await sender?.replaceTrack(fresh);
+    // While shared audio is mixed in, the sender keeps the mix; the new mic joins it instead.
+    if (isAudio && state.screenMix) relinkMixMic(fresh);
+    else await sender?.replaceTrack(fresh);
   } catch (err) {
     console.warn('replaceTrack', err);
   }
@@ -364,6 +374,33 @@ function stopMeter() {
   for (const el of document.querySelectorAll('.mic-control, .meter')) el.style.setProperty('--level', '0');
 }
 
+/** A soft two-note chime, made with Web Audio so there is no sound file to load. */
+function playChime() {
+  const AudioCtx = window.AudioContext ?? window.webkitAudioContext;
+  if (!AudioCtx) return;
+  try {
+    meter.ctx ??= new AudioCtx();
+    const ctx = meter.ctx;
+    void ctx.resume();
+    const start = ctx.currentTime + 0.02;
+    [880, 1318.5].forEach((freq, i) => {
+      const at = start + i * 0.14;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.12, at + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.45);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + 0.5);
+    });
+  } catch {
+    /* sound is a nicety; the toast still shows */
+  }
+}
+
 // Browsers start audio contexts suspended until the page gets a gesture.
 for (const type of ['pointerdown', 'keydown']) {
   document.addEventListener(type, () => void meter.ctx?.resume(), { passive: true });
@@ -433,7 +470,8 @@ function featuredId(visible) {
 
 function renderTiles() {
   const visible = state.videoSlots.filter(Boolean);
-  const featured = state.layout === 'speaker' ? featuredId(visible) : null;
+  // A shared screen takes the stage; camera tiles move to the strip.
+  const featured = state.layout === 'speaker' && !state.presenter ? featuredId(visible) : null;
   state.videoSlots.forEach((id, i) => {
     const t = state.tiles[i];
     if (!t) return;
@@ -467,7 +505,8 @@ function renderTiles() {
     if (live) t.video.play().catch(() => {});
   });
   // Alone in speaker view, your own tile takes the stage.
-  $('#self-wrap').classList.toggle('featured', state.layout === 'speaker' && !featured);
+  $('#self-wrap').classList.toggle('featured', state.layout === 'speaker' && !featured && !state.presenter);
+  $('#screen-wrap').classList.toggle('featured', Boolean(state.presenter));
   $('#empty').hidden = !state.participantId || visible.length > 0;
   layoutGrid();
   renderSelf();
@@ -475,9 +514,9 @@ function renderTiles() {
 
 /** Pick the column count that gives the largest 16:9 tiles for the space available. */
 function layoutGrid() {
-  const count = state.tiles.filter((t) => !t.tile.hidden).length + 1;
+  const count = state.tiles.filter((t) => !t.tile.hidden).length + 1 + (state.presenter ? 1 : 0);
   grid.classList.toggle('solo', count <= 1);
-  if (state.layout === 'speaker') {
+  if (state.layout === 'speaker' || state.presenter) {
     grid.style.removeProperty('--tile-ar');
     grid.style.removeProperty('--cols');
     grid.style.removeProperty('--tile-w');
@@ -545,6 +584,7 @@ function presenceMarks(id) {
   marks.className = 'marks';
   const presence = presenceOf(id);
   if (presence.handRaised) marks.append(mark('hand', 'Hand raised'));
+  if (state.presenter === id) marks.append(mark('screen-share', 'Presenting'));
   if (!presence.micOn) marks.append(mark('mic-off', 'Muted'));
   if (!presence.cameraOn) marks.append(mark('video-off', 'Camera off'));
   return marks;
@@ -858,6 +898,14 @@ async function connect(token, iceServers) {
   }
   state.videoSender = videoTx.sender;
   preferCodecs(videoTx);
+  // The screen-share stream is negotiated up front and stays empty until you present, so
+  // starting a share is a replaceTrack, not a renegotiation.
+  const screenTx = pc.addTransceiver('video', {
+    direction: 'sendonly',
+    sendEncodings: [{ maxBitrate: 1_500_000, maxFramerate: 15 }],
+  });
+  state.screenSender = screenTx.sender;
+  preferCodecs(screenTx);
   for (let i = 0; i < AUDIO_SLOTS; i++) {
     state.audioTransceivers.push(pc.addTransceiver('audio', { direction: 'recvonly' }));
   }
@@ -866,6 +914,8 @@ async function connect(token, iceServers) {
     preferCodecs(t);
     state.videoTransceivers.push(t);
   }
+  // After the tiles: the server treats the last receive video section as the shared screen.
+  preferCodecs(pc.addTransceiver('video', { direction: 'recvonly' }));
 
   const onIce = () => {
     const ice = pc.iceConnectionState;
@@ -940,6 +990,15 @@ async function onJoined(msg) {
       watchPicture(state.tiles[i].video);
     }
   });
+  const screenRx = msg.slotMids.screen && byMid.get(msg.slotMids.screen);
+  $('#screen-video').srcObject = screenRx ? new MediaStream([screenRx.receiver.track]) : null;
+  state.canShare = msg.canShareScreen === true && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  // Shown even where sharing is impossible, so a click can explain why.
+  $('#toggle-screen').hidden = false;
+  $('#toggle-screen').classList.toggle('unavailable', !state.canShare);
+  state.presenter = msg.presenter ?? null;
+  renderScreen();
+  if (state.presenter) toast(`${displayName(state.presenter)} is presenting`);
   const sink = $('#audio-sink');
   sink.textContent = '';
   const speaker = readStore(DEVICE_KEYS.audiooutput);
@@ -990,6 +1049,24 @@ function onMessage(msg) {
       renderTiles();
       void applyVideoQuality();
       break;
+    case 'screen': {
+      const previous = state.presenter;
+      state.presenter = msg.id ?? null;
+      if (state.screenTrack && state.presenter !== state.participantId) {
+        // Someone else started presenting, which ends your share.
+        stopScreenShare(false);
+        if (state.presenter) toast(`${displayName(state.presenter)} took over presenting`);
+      } else if (state.presenter && state.presenter !== state.participantId && state.presenter !== previous) {
+        toast(`${displayName(state.presenter)} is presenting`);
+      } else if (!state.presenter && previous && previous !== state.participantId) {
+        toast(`${displayName(previous)} stopped presenting`);
+      }
+      if (!state.presenter && document.fullscreenElement === $('#screen-wrap')) void document.exitFullscreen().catch(() => {});
+      renderScreen();
+      renderTiles();
+      renderPeople();
+      break;
+    }
     case 'camera':
       setPresence(msg.id, { cameraOn: msg.on === true });
       renderTiles();
@@ -1002,7 +1079,10 @@ function onMessage(msg) {
       break;
     case 'hand':
       setPresence(msg.id, { handRaised: msg.raised === true });
-      if (msg.raised === true && msg.id !== state.participantId) toast(`${displayName(msg.id)} raised a hand`);
+      if (msg.raised === true && msg.id !== state.participantId) {
+        toast(`${displayName(msg.id)} raised a hand`);
+        playChime();
+      }
       renderTiles();
       renderPeople();
       break;
@@ -1110,6 +1190,8 @@ async function sampleQuality() {
 // ---------- local media ----------
 
 function teardown() {
+  state.screenTrack?.stop();
+  state.screenMix?.screenAudio.stop();
   state.ws?.close();
   state.pc?.close();
   state.localStream?.getTracks().forEach((t) => t.stop());
@@ -1130,6 +1212,11 @@ function teardown() {
   $('#quality').dataset.level = '0';
   $('#recording').hidden = true;
   $('#toggle-record').hidden = true;
+  $('#toggle-screen').hidden = true;
+  $('#call').classList.remove('presenting');
+  $('#screen-wrap').hidden = true;
+  $('#screen-video').srcObject = null;
+  $('#screen-self').srcObject = null;
   $('#self-wrap').classList.remove('camera-off', 'speaking', 'featured');
   $('#empty').hidden = true;
   $('#self-avatar').classList.remove('show');
@@ -1202,6 +1289,157 @@ function toggleRecording() {
   state.recordPending = true;
   renderRecording();
   send({ type: 'record', on: !state.recording });
+}
+
+// ---------- screen sharing ----------
+
+function renderScreen() {
+  const presenting = Boolean(state.presenter);
+  const mine = presenting && state.presenter === state.participantId;
+  $('#call').classList.toggle('presenting', presenting);
+  const wrap = $('#screen-wrap');
+  wrap.hidden = !presenting;
+  wrap.classList.toggle('mine', mine);
+  // Your own share shows a dimmed preview behind a card; a mirror of it would be distracting.
+  $('#screen-video').hidden = mine;
+  $('#screen-self').hidden = !mine;
+  $('#screen-card').hidden = !mine;
+  $('#screen-name').textContent = mine ? 'You are presenting' : presenting ? `${displayName(state.presenter)} is presenting` : '';
+  wrap.setAttribute('aria-label', mine ? 'You are presenting your screen' : `Screen shared by ${displayName(state.presenter ?? '')}`);
+  const label = state.screenTrack ? 'Stop presenting' : state.canShare ? 'Present screen' : 'Presenting needs a computer';
+  setToggle($('#toggle-screen'), Boolean(state.screenTrack), label);
+  if (presenting && !mine) $('#screen-video').play().catch(() => {});
+}
+
+/** Sends your mic and the shared sound together, as one audio stream. */
+async function startScreenAudio(screenAudio) {
+  const AudioCtx = window.AudioContext ?? window.webkitAudioContext;
+  if (!AudioCtx || !state.audioSender) return false;
+  try {
+    meter.ctx ??= new AudioCtx();
+    const ctx = meter.ctx;
+    await ctx.resume();
+    const dest = ctx.createMediaStreamDestination();
+    const shared = ctx.createMediaStreamSource(new MediaStream([screenAudio]));
+    shared.connect(dest);
+    state.screenMix = { dest, shared, mic: null, screenAudio };
+    relinkMixMic(state.localStream?.getAudioTracks()[0] ?? null);
+    await state.audioSender.replaceTrack(dest.stream.getAudioTracks()[0]);
+    // Voice settings flatten music; give the sound more room while it is shared.
+    await setAudioBitrate(96_000);
+    return true;
+  } catch (err) {
+    console.warn('screen audio', err);
+    stopScreenAudio();
+    return false;
+  }
+}
+
+/** Points the mix at a (new) mic. A muted mic track feeds silence, so muting still works. */
+function relinkMixMic(track) {
+  const mix = state.screenMix;
+  if (!mix) return;
+  mix.mic?.disconnect();
+  mix.mic = null;
+  if (track) {
+    mix.mic = meter.ctx.createMediaStreamSource(new MediaStream([track]));
+    mix.mic.connect(mix.dest);
+  }
+}
+
+function stopScreenAudio() {
+  const mix = state.screenMix;
+  if (!mix) return;
+  state.screenMix = null;
+  mix.mic?.disconnect();
+  mix.shared.disconnect();
+  mix.screenAudio.stop();
+  const mic = state.localStream?.getAudioTracks()[0] ?? null;
+  void state.audioSender?.replaceTrack(mic).catch(() => {});
+  void setAudioBitrate(null);
+}
+
+async function setAudioBitrate(bps) {
+  const sender = state.audioSender;
+  if (!sender?.getParameters) return;
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings?.length) return;
+    if (bps) params.encodings[0].maxBitrate = bps;
+    else delete params.encodings[0].maxBitrate;
+    await sender.setParameters(params);
+  } catch {
+    /* a browser without per-sender bitrate keeps its default */
+  }
+}
+
+async function startScreenShare() {
+  if (!state.participantId || state.screenTrack) return;
+  if (!state.canShare) {
+    // Phone browsers do not let websites capture the screen; say so instead of failing quietly.
+    toast(
+      typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+        ? 'Reload the page to present your screen.'
+        : 'Presenting needs a computer: phone and tablet browsers don’t let websites share the screen.',
+    );
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 15, max: 30 } },
+      // Tab or system sound, unprocessed: echo cancelling and noise suppression would mangle music.
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      systemAudio: 'include',
+      // Sharing this very tab shows a hall of mirrors; keep it out of the picker.
+      selfBrowserSurface: 'exclude',
+      surfaceSwitching: 'include',
+    });
+  } catch (err) {
+    // Closing the picker is a choice, not an error.
+    if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') toast('Could not share your screen');
+    return;
+  }
+  const track = stream.getVideoTracks()[0];
+  if (!track || !state.participantId) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  // Text and slides stay sharp; motion is what gives way under a tight budget.
+  track.contentHint = 'detail';
+  track.addEventListener('ended', () => stopScreenShare());
+  try {
+    await state.screenSender.replaceTrack(track);
+  } catch {
+    track.stop();
+    toast('Could not share your screen');
+    return;
+  }
+  state.screenTrack = track;
+  $('#screen-self').srcObject = new MediaStream([track]);
+  const [screenAudio] = stream.getAudioTracks();
+  const withSound = screenAudio ? await startScreenAudio(screenAudio) : false;
+  send({ type: 'screen', on: true });
+  renderScreen();
+  toast(withSound ? 'Presenting your screen with its sound' : 'Presenting your screen');
+}
+
+/** Stops your share. `notify` is false when the server already knows (someone took over). */
+function stopScreenShare(notify = true) {
+  const track = state.screenTrack;
+  if (!track) return;
+  state.screenTrack = null;
+  track.stop();
+  stopScreenAudio();
+  $('#screen-self').srcObject = null;
+  void state.screenSender?.replaceTrack(null).catch(() => {});
+  if (notify) send({ type: 'screen', on: false });
+  renderScreen();
+}
+
+function toggleScreen() {
+  if (state.screenTrack) stopScreenShare();
+  else void startScreenShare();
 }
 
 function toggleHand() {
@@ -1519,6 +1757,30 @@ $('#preview').addEventListener('resize', renderPreview);
 $('#preview').addEventListener('loadeddata', renderPreview);
 form.querySelector('input[name=name]').addEventListener('input', renderPreview);
 $('#raise-hand').onclick = toggleHand;
+$('#toggle-screen').onclick = toggleScreen;
+$('#screen-stop').onclick = () => stopScreenShare();
+// Full screen for the shared screen. iPhones only allow it on a video element, without our controls.
+$('#screen-full').onclick = async () => {
+  const wrap = $('#screen-wrap');
+  const video = $('#screen-video');
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (wrap.requestFullscreen) {
+      await wrap.requestFullscreen({ navigationUI: 'hide' });
+      // Phones turn sideways for a landscape screen, where the browser allows it.
+      await screen.orientation?.lock?.('landscape').catch(() => {});
+    } else video.webkitEnterFullscreen?.();
+  } catch {
+    video.webkitEnterFullscreen?.();
+  }
+};
+document.addEventListener('fullscreenchange', () => {
+  const on = document.fullscreenElement === $('#screen-wrap');
+  $('#screen-full').setAttribute('aria-pressed', String(on));
+  $('#screen-full').setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+  $('#screen-full').title = on ? 'Exit full screen' : 'Full screen';
+  if (!on) screen.orientation?.unlock?.();
+});
 $('#toggle-record').onclick = toggleRecording;
 $('#react-toggle').onclick = () => setReactionsOpen($('#reactions').hidden);
 $('#reactions').addEventListener('click', (e) => {

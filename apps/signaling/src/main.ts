@@ -623,6 +623,8 @@ function handleSocket(ws: WebSocket): void {
       rooms.setHand(participantId, msg.raised === true);
     } else if (msg.type === 'react') {
       rooms.react(participantId, String(msg.emoji ?? ''));
+    } else if (msg.type === 'screen') {
+      await rooms.setScreen(participantId, msg.on === true);
     } else if (msg.type === 'chat') {
       rooms.chat(participantId, String(msg.text ?? ''));
     } else if (msg.type === 'record') {

@@ -224,6 +224,12 @@ function fileUrl(name, download = false) {
 function sources(r) {
   const out = [];
   if (r.roomFile) out.push({ label: r.roomFile.kind === 'audio' ? 'Everyone (audio only)' : 'Everyone', name: r.roomFile.name, offset: 0 });
+  r.files
+    .filter((f) => f.kind === 'screen')
+    .forEach((f, i, all) => {
+      const label = `${f.by || 'Someone'}'s screen${all.length > 1 ? ` (${i + 1})` : ''}`;
+      out.push({ label, name: f.name, offset: (f.offsetMs ?? 0) / 1000 });
+    });
   for (const p of r.people) {
     if (p.file) out.push({ label: `${p.name} only`, name: p.file.name, offset: (p.file.offsetMs ?? 0) / 1000 });
   }
@@ -323,10 +329,11 @@ function renderFiles(r) {
     if (f.kind === 'audio') return 'Everyone, audio';
     if (f.kind === 'notes') return 'Meeting notes';
     if (f.kind === 'transcript') return `Transcript (${f.name.split('.').pop().toUpperCase()})`;
+    if (f.kind === 'screen') return `${f.by || 'Someone'}'s screen`;
     const person = r.people.find((p) => p.file?.name === f.name);
     return person ? person.name : f.name;
   };
-  const order = { av: 0, video: 0, audio: 0, notes: 1, transcript: 2, person: 3 };
+  const order = { av: 0, video: 0, audio: 0, notes: 1, transcript: 2, screen: 3, person: 4 };
   for (const f of [...r.files].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))) {
     if (f.name === 'manifest.json') continue;
     const li = el('li');

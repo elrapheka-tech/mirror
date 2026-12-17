@@ -114,7 +114,16 @@ export async function recordingDetail(root: string, id: string, user: PublicUser
   return {
     ...summarize(id, manifest),
     people,
-    files: manifest.files.filter((f) => f.kind !== 'raw').map(({ name, kind, bytes }) => ({ name, kind, bytes })),
+    files: manifest.files
+      .filter((f) => f.kind !== 'raw')
+      .map(({ name, kind, bytes, participantId, offsetMs }) => ({
+        name,
+        kind,
+        bytes,
+        offsetMs: offsetMs ?? 0,
+        // Screen shares are labelled with the presenter's name.
+        by: kind === 'screen' ? (manifest.participants[participantId]?.name ?? '') : undefined,
+      })),
     transcriptLines: transcript,
     notes,
     errors: [...manifest.errors, ...(manifest.ai?.errors ?? [])],
