@@ -23,12 +23,13 @@
         </a>
         <span class="spacer"></span>
         <span class="appbar-clock" id="appbar-clock" aria-hidden="true"></span>
-        <a class="icon-btn" href="/settings" data-link aria-label="Settings" title="Settings">
+        <a class="icon-btn" id="appbar-settings" href="/settings" data-link aria-label="Settings" title="Settings" hidden>
           <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>
         </a>
-        <a class="me-chip" href="/settings#profile" data-link title="Your profile" aria-label="Your profile">
+        <a class="me-chip" id="appbar-me" href="/settings#profile" data-link title="Your profile" aria-label="Your profile" hidden>
           <span class="person-avatar" id="me-avatar">?</span>
         </a>
+        <a class="btn btn-sm" id="appbar-signin" href="/signin" data-link hidden>Sign in</a>
       </header>
 
       <main id="view-home" class="view home" hidden>
@@ -36,8 +37,8 @@
           <div class="hero-copy">
             <h1>Video meetings for your team, on your own servers.</h1>
             <p class="hero-lede">
-              Start a meeting in one click and share the link. No accounts, no installs, and your
-              recordings stay on your own servers.
+              Start a meeting in one click and share the link. Guests join from their browser with
+              no install, and your recordings stay on your own servers.
             </p>
             <div class="hero-actions">
               <button type="button" id="new-meeting" class="btn btn-primary btn-xl">
@@ -86,6 +87,79 @@
             </div>
           </div>
         </div>
+      </main>
+
+      <main id="view-signin" class="view auth" hidden>
+        <form id="signin-form" class="auth-card" novalidate>
+          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <h1>Sign in to Mirror</h1>
+          <p class="auth-lede">Use the email and password from your invite.</p>
+          <div class="field">
+            <label for="signin-email">Email</label>
+            <input id="signin-email" class="input input-lg" name="email" type="email" required autocomplete="username" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="signin-password">Password</label>
+            <input id="signin-password" class="input input-lg" name="password" type="password" required autocomplete="current-password" />
+          </div>
+          <p class="error" id="signin-error" role="alert" tabindex="-1"></p>
+          <button type="submit" class="btn btn-primary btn-xl">Sign in</button>
+          <p class="auth-foot">No account? Ask an admin of this server for an invite link. Forgot your password? An admin can make you a reset link.</p>
+        </form>
+      </main>
+
+      <main id="view-setup" class="view auth" hidden>
+        <form id="setup-form" class="auth-card" novalidate>
+          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <h1>Set up Mirror</h1>
+          <p class="auth-lede">Create the first account. It becomes the admin, who invites everyone else.</p>
+          <div class="field">
+            <label for="setup-name">Your name</label>
+            <input id="setup-name" class="input input-lg" name="name" required maxlength="64" autocomplete="name" />
+          </div>
+          <div class="field">
+            <label for="setup-email">Email</label>
+            <input id="setup-email" class="input input-lg" name="email" type="email" required autocomplete="username" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="setup-password">Password</label>
+            <input id="setup-password" class="input input-lg" name="password" type="password" required minlength="8" autocomplete="new-password" />
+            <p class="hint">At least 8 characters.</p>
+          </div>
+          <div class="field" id="setup-key-row" hidden>
+            <label for="setup-key">Setup key</label>
+            <input id="setup-key" class="input input-lg" name="setupKey" type="password" autocomplete="off" spellcheck="false" />
+            <p class="hint">The <code>ADMIN_API_KEY</code> this server was started with. Only needed this once.</p>
+          </div>
+          <p class="error" id="setup-error" role="alert" tabindex="-1"></p>
+          <button type="submit" class="btn btn-primary btn-xl">Create admin account</button>
+        </form>
+      </main>
+
+      <main id="view-invite" class="view auth" hidden>
+        <form id="invite-form" class="auth-card" novalidate>
+          <span class="auth-mark" aria-hidden="true"><svg class="icon lg"><use href="/icons.svg#video" /></svg></span>
+          <h1>Join your team on Mirror</h1>
+          <p class="auth-lede" id="invite-lede">Create your account to start and join meetings.</p>
+          <div id="invite-fields">
+            <div class="field" id="invite-name-row">
+              <label for="invite-name">Your name</label>
+              <input id="invite-name" class="input input-lg" name="name" required maxlength="64" autocomplete="name" />
+            </div>
+            <div class="field">
+              <label for="invite-email">Email</label>
+              <input id="invite-email" class="input input-lg" name="email" type="email" required autocomplete="username" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label for="invite-password">Password</label>
+              <input id="invite-password" class="input input-lg" name="password" type="password" required minlength="8" autocomplete="new-password" />
+              <p class="hint">At least 8 characters.</p>
+            </div>
+          </div>
+          <p class="error" id="invite-error" role="alert" tabindex="-1"></p>
+          <button type="submit" id="invite-submit" class="btn btn-primary btn-xl">Create account</button>
+          <p class="auth-foot">Already have an account? <a href="/signin" data-link>Sign in</a></p>
+        </form>
       </main>
 
       <main id="view-prejoin" class="view prejoin" hidden>
@@ -155,7 +229,7 @@
               <span class="presence" id="prejoin-presence" role="status"></span>
             </div>
             <input type="hidden" name="room" id="join-room" />
-            <div class="field">
+            <div class="field" id="join-name-row">
               <label for="join-name">Your name</label>
               <input
                 id="join-name"
@@ -168,17 +242,6 @@
                 placeholder="What should people call you?"
               />
             </div>
-            <div class="field" id="api-key-row" hidden>
-              <label for="join-api-key">API key</label>
-              <input
-                id="join-api-key"
-                class="input input-lg"
-                name="apiKey"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
             <div class="join-actions">
               <button type="submit" id="join-button" class="btn btn-primary btn-xl">
                 <span id="join-label">Join now</span>
@@ -189,6 +252,7 @@
               </button>
             </div>
             <p id="join-error" class="error" role="alert" tabindex="-1"></p>
+            <p class="fine-print" id="join-as" hidden></p>
             <p class="fine-print">
               Meetings aren't recorded unless someone in the call starts recording. Everyone is told
               when it starts.
@@ -210,7 +274,10 @@
             <a href="#appearance">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>Appearance
             </a>
-            <a href="#server">
+            <a href="#team" data-admin hidden>
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#users" /></svg>People
+            </a>
+            <a href="#server" data-admin hidden>
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#server" /></svg>Server
             </a>
           </nav>
@@ -218,13 +285,13 @@
             <section id="profile" class="settings-section">
               <header>
                 <h2>Profile</h2>
-                <p>How you appear to others. Saved in this browser only.</p>
+                <p>How you appear to others in meetings.</p>
               </header>
-              <div class="settings-card">
+              <div class="settings-card stack">
                 <div class="row">
                   <span class="person-avatar lg" id="profile-avatar">?</span>
                   <div class="field grow">
-                    <label for="setting-name">Display name</label>
+                    <label for="setting-name">Name</label>
                     <input
                       id="setting-name"
                       class="input"
@@ -234,7 +301,35 @@
                     />
                   </div>
                 </div>
+                <div class="profile-meta">
+                  <span><span class="hint">Signed in as</span> <strong id="profile-email"></strong></span>
+                  <span class="role-chip" id="profile-role"></span>
+                  <span class="spacer"></span>
+                  <button type="button" id="sign-out" class="btn btn-sm">
+                    <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#log-out" /></svg>
+                    Sign out
+                  </button>
+                </div>
+                <p id="profile-status" class="hint" role="status"></p>
               </div>
+              <form id="password-form" class="settings-card stack">
+                <strong class="card-heading">Change password</strong>
+                <div class="pw-row">
+                  <div class="field">
+                    <label for="pw-current">Current password</label>
+                    <input id="pw-current" class="input" type="password" required autocomplete="current-password" />
+                  </div>
+                  <div class="field">
+                    <label for="pw-next">New password</label>
+                    <input id="pw-next" class="input" type="password" required minlength="8" autocomplete="new-password" />
+                  </div>
+                </div>
+                <div class="ai-actions">
+                  <button type="submit" class="btn btn-sm">Change password</button>
+                  <span id="pw-status" class="hint" role="status"></span>
+                </div>
+                <p id="pw-error" class="error" role="alert"></p>
+              </form>
             </section>
 
             <section id="devices" class="settings-section">
@@ -285,7 +380,45 @@
               </div>
             </section>
 
-            <section id="server" class="settings-section">
+            <section id="team" class="settings-section" data-admin hidden>
+              <header>
+                <h2>People</h2>
+                <p>Who can start meetings on this server. Guests join a meeting by its link without an account.</p>
+              </header>
+              <form id="invite-create" class="settings-card stack">
+                <strong class="card-heading">Invite someone</strong>
+                <div class="invite-row">
+                  <div class="field grow">
+                    <label for="invite-new-email">Email <span class="hint">(optional)</span></label>
+                    <input id="invite-new-email" class="input" type="email" placeholder="name@company.com" autocomplete="off" spellcheck="false" />
+                  </div>
+                  <div class="field">
+                    <label for="invite-new-role">Role</label>
+                    <select id="invite-new-role" class="input">
+                      <option value="member">Member</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+                  <button type="submit" class="btn btn-primary">Create invite link</button>
+                </div>
+                <p class="hint">Mirror doesn't send email. Copy the link and send it yourself. It works once and expires in 7 days. With an email, only that address can use it.</p>
+                <div class="invite-result" id="invite-result" hidden>
+                  <p class="hint" id="invite-result-label"></p>
+                  <input id="invite-link" class="input" readonly aria-labelledby="invite-result-label" />
+                  <button type="button" id="invite-copy" class="btn">
+                    <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                    Copy
+                  </button>
+                </div>
+                <p id="invite-create-error" class="error" role="alert"></p>
+              </form>
+              <div class="settings-card people-card">
+                <ul class="people-list" id="people-list"></ul>
+                <p id="people-error" class="error" role="alert"></p>
+              </div>
+            </section>
+
+            <section id="server" class="settings-section" data-admin hidden>
               <header>
                 <h2>Server</h2>
                 <p>Live activity and recording policy for this Mirror server.</p>
@@ -294,16 +427,6 @@
               <p id="stats-error" class="error" role="alert"></p>
               <ul id="setup-checks" class="checks"></ul>
               <form id="settings-form" class="settings-card stack">
-                <div class="field">
-                  <label for="setting-api-key">API key</label>
-                  <input id="setting-api-key" class="input" type="password" autocomplete="off" spellcheck="false" />
-                  <p class="hint">Only needed when the server was started with an API key.</p>
-                </div>
-                <div class="field">
-                  <label for="setting-admin-key">Admin key</label>
-                  <input id="setting-admin-key" class="input" type="password" autocomplete="off" spellcheck="false" />
-                  <p class="hint">Needed to change server settings from anywhere other than the server itself.</p>
-                </div>
                 <label class="switch">
                   <span class="switch-text">
                     <strong>Allow recording</strong>
@@ -393,7 +516,7 @@
                     <span id="ai-status" class="hint" role="status"></span>
                   </div>
                 </fieldset>
-                <p id="ai-locked" class="hint">Add the admin key above to change these settings.</p>
+                <p id="ai-locked" class="hint">Only admins can change these settings.</p>
                 <p id="ai-error" class="error" role="alert"></p>
               </form>
             </section>

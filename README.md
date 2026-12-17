@@ -9,7 +9,9 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 - Browser client at `/`: a lobby with camera preview, mic level, and camera, microphone, and speaker pickers; in the call, mute, camera, raise hand, reactions, pin, paging, grid or speaker view, in-call chat, a connection quality indicator, and keyboard shortcuts (press `?` in a call).
 - Light and dark themes that follow the operating system, with a manual toggle. The call view is always dark.
 - Recording is off when a meeting starts. Any participant can start or stop it from the call, and everyone sees a Recording badge and a notice while it runs.
-- Admin switch at `/admin` to allow or block recording on this server. The choice is saved in `data/settings.json`.
+- Email and password accounts, invite only. The first account, made on first visit, is the admin. Admins invite people with one-time links, make password reset links, and change roles under Settings > People. Mirror sends no email: an admin copies the link to the person.
+- Members start meetings. Guests join a meeting by its link with no account, once a member has opened it, and cannot start or stop recording.
+- Admins allow or block recording, and set up AI transcription, under Settings > Server. The choices are saved in `data/settings.json`.
 - Recording costs almost no CPU during a call: the worker writes the packets it already has to disk. When a session stops, each person's audio and video is copied into their own WebM within seconds, with no re-encoding.
 - One room file per session, `room.mp4` (every camera in a 720p 16:9 grid at 15 fps, everyone's audio mixed), built later from a queue: one at a time, single-threaded, at the lowest CPU priority, and by default only while no meeting is live. See `RECORDING_COMPOSE` in [SETUP.md](SETUP.md).
 - VP9 preferred, VP8 if the room's first participant cannot send VP9.
@@ -46,7 +48,7 @@ Open `http://127.0.0.1:7880`. `ANNOUNCED_IP` must be an address the browser can 
 - A room lives on a single media worker. Workers do not share a room.
 - Optional AI transcription with OpenAI, Gemini, Grok, Mistral, or MiniMax, and AI meeting notes from any of those or Anthropic Claude, configured in Settings. Each line of the transcript is labelled with its speaker. Turning it on sends meeting audio to the chosen provider.
 - The room file is a 16:9 grid of every camera, in join order. The live page still shows at most 10 tiles and follows who is talking; the file keeps every camera. Audio in the file is everyone mixed.
-- Each start-to-stop session is its own recording folder. Blocking recording in `/admin` does not stop a recording already running.
+- Each start-to-stop session is its own recording folder. Blocking recording in Settings > Server does not stop a recording already running.
 
 ## License
 

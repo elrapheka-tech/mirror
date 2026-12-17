@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Signaling server: HTTP API, WebSocket signaling, static web client, worker supervision.
 import { spawn } from 'node:child_process';
-import { timingSafeEqual } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import http from 'node:http';
@@ -29,6 +29,7 @@ import {
   type TranscribeQueue,
 } from '@mirror/egress';
 
+import { AccountError, AccountStore, SESSION_COOKIE, SESSION_TTL_SEC, type PublicUser } from './accounts.ts';
 import { loadConfig } from './config.ts';
 import { ROOM_NAME, signToken, verifyToken } from './jwt.ts';
 import { JoinError, RoomManager } from './rooms.ts';
@@ -36,6 +37,26 @@ import { SettingsStore, type SettingsPatch } from './settings.ts';
 import { WorkerPool } from './workers.ts';
 
 const config = loadConfig();
+
+/**
+ * Signs meeting tokens and session cookies. Without JWT_SECRET, a random secret is made once and
+ * kept next to the other server data, so nobody can forge tokens with a well-known default.
+ */
+function signingSecret(): string {
+  if (!config.jwtSecretIsDefault) return config.jwtSecret;
+  try {
+    const saved = readFileSync(config.secretFile, 'utf8').trim();
+    if (saved.length >= 32) return saved;
+  } catch {
+    /* first start */
+  }
+  const secret = randomBytes(48).toString('base64url');
+  mkdirSync(path.dirname(config.secretFile), { recursive: true });
+  writeFileSync(config.secretFile, `${secret}\n`, { mode: 0o600 });
+  return secret;
+}
+const jwtSecret = signingSecret();
+const accounts = new AccountStore(config.accountsFile, jwtSecret);
 function envProvider<T extends { provider: string; apiKey: string; baseUrl?: string }>(
   name: string,
   p: T | null,
@@ -124,19 +145,219 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(JSON.stringify(body));
 }
 
-function authorized(req: http.IncomingMessage): boolean {
-  if (!config.apiKey) return true;
-  return req.headers.authorization === `Bearer ${config.apiKey}`;
+function keyMatches(given: string, key: string | null): boolean {
+  if (!key) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function adminAuthorized(req: http.IncomingMessage): boolean {
-  if (config.adminApiKey) {
-    const given = Buffer.from(req.headers.authorization ?? '');
-    const expected = Buffer.from(`Bearer ${config.adminApiKey}`);
-    return given.length === expected.length && timingSafeEqual(given, expected);
+function bearerIs(req: http.IncomingMessage, key: string | null): boolean {
+  const header = req.headers.authorization ?? '';
+  return header.startsWith('Bearer ') && keyMatches(header.slice(7), key);
+}
+
+function cookie(req: http.IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
   }
-  const ip = req.socket.remoteAddress ?? '';
-  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  return undefined;
+}
+
+function currentUser(req: http.IncomingMessage): PublicUser | null {
+  return accounts.userForSession(cookie(req, SESSION_COOKIE));
+}
+
+function setSession(req: http.IncomingMessage, res: http.ServerResponse, userId: string | null): void {
+  // Behind a proxy that ends TLS, the proxy says whether the browser used https.
+  const https = req.headers['x-forwarded-proto'] === 'https' || 'encrypted' in req.socket;
+  const value = userId ? encodeURIComponent(accounts.sessionFor(userId)) : '';
+  const maxAge = userId ? SESSION_TTL_SEC : 0;
+  res.setHeader(
+    'set-cookie',
+    `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${https ? '; Secure' : ''}`,
+  );
+}
+
+/** Refuses cross-site requests that change state, since the session rides on a cookie. */
+function sameOrigin(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0]!.trim();
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+/** Members are signed-in users, or scripts holding API_KEY. */
+function isMember(req: http.IncomingMessage): boolean {
+  return Boolean(currentUser(req)) || bearerIs(req, config.apiKey);
+}
+
+/** Admins are signed-in admins, or scripts holding ADMIN_API_KEY. */
+function isAdmin(req: http.IncomingMessage): boolean {
+  return currentUser(req)?.role === 'admin' || bearerIs(req, config.adminApiKey);
+}
+
+/** Meetings a member opened recently; guests may join these even while nobody is in them yet. */
+const openedRooms = new Map<string, number>();
+const OPEN_FOR_MS = 12 * 3600 * 1000;
+
+function roomOpen(roomId: string): boolean {
+  if ((rooms.presence(roomId)?.count ?? 0) > 0) return true;
+  const at = openedRooms.get(roomId);
+  return at !== undefined && Date.now() - at < OPEN_FOR_MS;
+}
+
+function markOpened(roomId: string): void {
+  const now = Date.now();
+  openedRooms.set(roomId, now);
+  if (openedRooms.size > 5000) {
+    for (const [id, at] of openedRooms) if (now - at > OPEN_FOR_MS) openedRooms.delete(id);
+  }
+}
+
+/** Sign-in, invites, and the signed-in user's own account. Returns false for other paths. */
+async function handleAuth(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
+  const route = `${req.method} ${url.pathname}`;
+  if (route === 'GET /auth/me') {
+    sendJson(res, 200, {
+      user: currentUser(req),
+      setupNeeded: accounts.setupNeeded,
+      setupNeedsKey: accounts.setupNeeded && Boolean(config.adminApiKey),
+    });
+    return true;
+  }
+  const invite = /^\/auth\/invites\/([A-Za-z0-9_-]{16,64})$/.exec(url.pathname);
+  if (req.method === 'GET' && invite) {
+    const found = accounts.describeInvite(invite[1]!);
+    if (found) sendJson(res, 200, found);
+    else sendJson(res, 410, { error: 'This invite link has expired or was already used. Ask your admin for a new one.' });
+    return true;
+  }
+  if (!url.pathname.startsWith('/auth/')) return false;
+  if (!sameOrigin(req)) {
+    sendJson(res, 403, { error: 'cross-site request refused' });
+    return true;
+  }
+  try {
+    if (route === 'POST /auth/setup') {
+      const body = await readJson(req);
+      // On a server with ADMIN_API_KEY, the first account needs it, so a stranger who finds a
+      // fresh deployment first cannot make themselves its admin.
+      if (config.adminApiKey && !keyMatches(String(body.setupKey ?? ''), config.adminApiKey)) {
+        throw new AccountError('That setup key is wrong. It is the ADMIN_API_KEY this server was started with.', 401);
+      }
+      const user = await accounts.setup(body as { email: unknown; name: unknown; password: unknown });
+      console.log(`[signaling] admin account created for ${user.email}`);
+      setSession(req, res, user.id);
+      sendJson(res, 200, { user });
+      return true;
+    }
+    if (route === 'POST /auth/login') {
+      const body = await readJson(req);
+      const user = await accounts.login(body.email, body.password);
+      setSession(req, res, user.id);
+      sendJson(res, 200, { user });
+      return true;
+    }
+    if (route === 'POST /auth/logout') {
+      setSession(req, res, null);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    const accept = /^\/auth\/invites\/([A-Za-z0-9_-]{16,64})$/.exec(url.pathname);
+    if (req.method === 'POST' && accept) {
+      const body = await readJson(req);
+      const user = await accounts.acceptInvite(accept[1]!, body as { email: unknown; name: unknown; password: unknown });
+      console.log(`[signaling] ${user.email} accepted an invite as ${user.role}`);
+      setSession(req, res, user.id);
+      sendJson(res, 200, { user });
+      return true;
+    }
+    const me = currentUser(req);
+    if (!me) {
+      sendJson(res, 401, { error: 'Sign in first.' });
+      return true;
+    }
+    if (route === 'PATCH /auth/me') {
+      const body = await readJson(req);
+      sendJson(res, 200, { user: await accounts.rename(me.id, body.name) });
+      return true;
+    }
+    if (route === 'POST /auth/password') {
+      const body = await readJson(req);
+      await accounts.changePassword(me.id, body.current, body.next);
+      // Other sessions are now invalid; this one gets a fresh cookie.
+      setSession(req, res, me.id);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 404, { error: 'not found' });
+    return true;
+  } catch (err) {
+    if (err instanceof AccountError) sendJson(res, err.status, { error: err.message });
+    else throw err;
+    return true;
+  }
+}
+
+/** Admin-only account management: members and invites. Returns false for other paths. */
+async function handleTeam(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
+  if (!url.pathname.startsWith('/admin/users') && !url.pathname.startsWith('/admin/invites')) return false;
+  const me = currentUser(req);
+  if (!me || me.role !== 'admin') {
+    sendJson(res, me ? 403 : 401, { error: me ? 'Only admins can manage people.' : 'Sign in first.' });
+    return true;
+  }
+  if (req.method !== 'GET' && !sameOrigin(req)) {
+    sendJson(res, 403, { error: 'cross-site request refused' });
+    return true;
+  }
+  try {
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /admin/users') {
+      sendJson(res, 200, { users: accounts.users(), invites: accounts.invites() });
+      return true;
+    }
+    if (route === 'POST /admin/invites') {
+      const body = await readJson(req);
+      const { token, invite } = await accounts.createInvite(me.id, body);
+      sendJson(res, 200, { invite, path: `/invite/${token}` });
+      return true;
+    }
+    const inviteId = /^\/admin\/invites\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
+    if (req.method === 'DELETE' && inviteId) {
+      await accounts.revokeInvite(inviteId);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    const resetId = /^\/admin\/users\/([0-9a-f-]{36})\/reset$/.exec(url.pathname)?.[1];
+    if (req.method === 'POST' && resetId) {
+      sendJson(res, 200, { path: `/invite/${await accounts.createReset(me.id, resetId)}` });
+      return true;
+    }
+    const userId = /^\/admin\/users\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
+    if (req.method === 'PATCH' && userId) {
+      const body = await readJson(req);
+      sendJson(res, 200, { user: await accounts.setRole(me.id, userId, body.role) });
+      return true;
+    }
+    if (req.method === 'DELETE' && userId) {
+      await accounts.remove(me.id, userId);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    sendJson(res, 404, { error: 'not found' });
+    return true;
+  } catch (err) {
+    if (err instanceof AccountError) sendJson(res, err.status, { error: err.message });
+    else throw err;
+    return true;
+  }
 }
 
 async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -160,9 +381,14 @@ function currentTxMbps(): number {
 
 async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  const aliases: Record<string, string> = { '/': '/index.html', '/admin': '/admin.html' };
-  // App pages (/settings, /<meeting-code>) are routed in the browser; files always have an extension.
-  const page = ROOM_NAME.test(url.pathname.slice(1));
+  if (url.pathname === '/admin') {
+    res.writeHead(302, { location: '/settings#server' }).end();
+    return;
+  }
+  const aliases: Record<string, string> = { '/': '/index.html' };
+  // App pages (/settings, /<meeting-code>, /invite/<token>) are routed in the browser; files
+  // always have an extension.
+  const page = ROOM_NAME.test(url.pathname.slice(1)) || /^\/invite\/[A-Za-z0-9_-]+$/.test(url.pathname);
   const rel = aliases[url.pathname] ?? (page ? '/index.html' : decodeURIComponent(url.pathname));
   const file = path.normalize(path.join(config.publicDir, rel));
   if (!file.startsWith(config.publicDir + path.sep)) {
@@ -191,41 +417,58 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       return;
     }
     if (req.method === 'GET' && url.pathname === '/config') {
-      sendJson(res, 200, { iceServers: config.iceServers, tokenRequiresApiKey: Boolean(config.apiKey) });
+      sendJson(res, 200, { iceServers: config.iceServers });
       return;
     }
+    if (await handleAuth(req, res, url)) return;
+    if (await handleTeam(req, res, url)) return;
+    // Anyone with a meeting link may see who is there, as on the pre-join screen.
     const presence = /^\/rooms\/([^/]+)$/.exec(url.pathname);
     if (req.method === 'GET' && presence) {
-      if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
       const roomId = decodeURIComponent(presence[1]!);
       if (!ROOM_NAME.test(roomId)) return sendJson(res, 400, { error: 'room must match [A-Za-z0-9_-]{1,48}' });
-      return sendJson(res, 200, rooms.presence(roomId) ?? { count: 0, names: [], recording: false });
+      return sendJson(res, 200, {
+        ...(rooms.presence(roomId) ?? { count: 0, names: [], recording: false }),
+        open: roomOpen(roomId),
+      });
     }
     if (req.method === 'POST' && url.pathname === '/tokens') {
-      if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
+      if (!sameOrigin(req)) return sendJson(res, 403, { error: 'cross-site request refused' });
       const body = await readJson(req);
       const room = String(body.room ?? '');
-      const identity = String(body.identity ?? '').slice(0, 128);
       if (!ROOM_NAME.test(room)) {
         return sendJson(res, 400, { error: 'room must match [A-Za-z0-9_-]{1,48}' });
       }
+      const user = currentUser(req);
+      const machine = !user && bearerIs(req, config.apiKey);
+      // Members start meetings; guests join by link once a member has opened the meeting.
+      if (!user && !machine && !roomOpen(room)) {
+        return sendJson(res, 403, {
+          code: 'not_started',
+          error: 'This meeting hasn’t started yet. You can join as soon as someone from the team opens it.',
+        });
+      }
+      if (user || machine) markOpened(room);
+      const identity = user ? user.id : machine ? String(body.identity ?? '').slice(0, 128) : `guest-${randomUUID()}`;
       if (!identity) return sendJson(res, 400, { error: 'identity is required' });
+      const name = String(body.name ?? '').trim().slice(0, 64) || user?.name || identity;
       const ttl = Math.min(Math.max(Number(body.ttlSec) || 3600, 60), 24 * 3600);
       const token = signToken(
         {
           sub: identity,
-          name: String(body.name ?? identity).slice(0, 64),
+          name,
           room,
-          canPublish: body.canPublish !== false,
-          canSubscribe: body.canSubscribe !== false,
+          canPublish: machine ? body.canPublish !== false : true,
+          canSubscribe: machine ? body.canSubscribe !== false : true,
+          ...(user || machine ? {} : { guest: true }),
         },
-        config.jwtSecret,
+        jwtSecret,
         ttl,
       );
-      return sendJson(res, 200, { token });
+      return sendJson(res, 200, { token, guest: !user && !machine });
     }
     if (req.method === 'GET' && url.pathname === '/stats') {
-      if (!authorized(req)) return sendJson(res, 401, { error: 'missing or wrong API key' });
+      if (!isMember(req)) return sendJson(res, 401, { error: 'Sign in first.' });
       const [free, compose, ai] = await Promise.all([
         freeBytes(config.egress.recordingsDir).catch(() => null),
         composeQueue?.status(),
@@ -247,13 +490,8 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       });
     }
     if (url.pathname === '/admin/settings') {
-      if (!adminAuthorized(req)) {
-        return sendJson(res, 401, {
-          error: config.adminApiKey
-            ? 'missing or wrong admin key'
-            : 'ADMIN_API_KEY is not set; admin settings are only reachable from localhost',
-        });
-      }
+      if (!isAdmin(req)) return sendJson(res, 401, { error: 'Only admins can change server settings.' });
+      if (req.method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'cross-site request refused' });
       if (req.method === 'GET') {
         return sendJson(res, 200, { settings: settings.public(), status: rooms.summary() });
       }
@@ -272,7 +510,8 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       return;
     }
     if (req.method === 'POST' && url.pathname === '/admin/ai/test') {
-      if (!adminAuthorized(req)) return sendJson(res, 401, { error: 'missing or wrong admin key' });
+      if (!isAdmin(req)) return sendJson(res, 401, { error: 'Only admins can change server settings.' });
+      if (!sameOrigin(req)) return sendJson(res, 403, { error: 'cross-site request refused' });
       const body = await readJson(req);
       const kind = body.kind === 'notes' ? 'notes' : 'transcribe';
       try {
@@ -311,7 +550,7 @@ function handleSocket(ws: WebSocket): void {
       try {
         let claims;
         try {
-          claims = verifyToken(String(msg.token), config.jwtSecret);
+          claims = verifyToken(String(msg.token), jwtSecret);
         } catch (err) {
           throw new JoinError('bad_token', (err as Error).message);
         }
@@ -383,14 +622,16 @@ async function pollStats(): Promise<void> {
 
 async function main(): Promise<void> {
   if (config.jwtSecretIsDefault) {
-    console.warn('[signaling] JWT_SECRET is not set; using an insecure development secret');
+    console.log(`[signaling] JWT_SECRET is not set; signing with the generated secret in ${config.secretFile}`);
   }
-  if (!config.apiKey) {
-    console.warn('[signaling] API_KEY is not set; anyone can mint tokens (fine for local development)');
-  }
-
-  if (!config.adminApiKey) {
-    console.warn('[signaling] ADMIN_API_KEY is not set; /admin is only reachable from localhost');
+  await accounts.load();
+  if (accounts.setupNeeded) {
+    console.warn(
+      '[signaling] no accounts yet: open the site to create the admin account' +
+        (config.adminApiKey ? ' (it asks for ADMIN_API_KEY)' : '; set ADMIN_API_KEY first if the site is public'),
+    );
+  } else {
+    console.log(`[signaling] ${accounts.users().length} account(s)`);
   }
   await settings.load();
   console.log(`[signaling] recording ${settings.get().recordingEnabled ? 'allowed' : 'turned off'}; participants start it`);

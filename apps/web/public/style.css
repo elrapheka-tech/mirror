@@ -1448,6 +1448,10 @@ select.input {
   border-radius: var(--r-lg);
   overflow: hidden;
 }
+/* A lone stat on the last row fills it, so no bare grid gap shows beside it. */
+.stat:last-child:nth-child(3n + 1) {
+  grid-column: 1 / -1;
+}
 .stat {
   display: grid;
   gap: 4px;
@@ -1573,6 +1577,206 @@ select.input {
 @media (max-width: 760px) {
   .ai-row {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* ---------- sign in, setup, invites ---------- */
+
+.auth {
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px 80px;
+}
+.auth-card {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 400px;
+  padding: 32px;
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+}
+.auth-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-lg);
+  background: var(--accent);
+  color: #fff;
+}
+.auth-card h1 {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.auth-lede {
+  margin-top: -8px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+.auth-lede:empty {
+  display: none;
+}
+.auth-card .btn-xl {
+  width: 100%;
+  justify-content: center;
+}
+.auth-foot {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.auth-foot a {
+  color: var(--accent-text);
+}
+#invite-fields {
+  display: grid;
+  gap: 16px;
+}
+#invite-fields[hidden] {
+  display: none;
+}
+.input[readonly] {
+  background: var(--bg-sunken);
+  color: var(--text-2);
+}
+
+/* ---------- profile and people ---------- */
+
+.profile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 13.5px;
+}
+.role-chip {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 550;
+}
+.role-chip:empty {
+  display: none;
+}
+.role-chip.muted {
+  background: var(--hover);
+  color: var(--text-2);
+}
+.card-heading {
+  font-size: 14px;
+}
+.pw-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.invite-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.invite-row .btn {
+  flex: none;
+}
+.invite-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.invite-result .hint {
+  flex-basis: 100%;
+}
+.invite-result[hidden] {
+  display: none;
+}
+.invite-result .input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.people-card {
+  padding: 6px 0;
+}
+.people-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.people-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+}
+.people-list li + li {
+  border-top: 1px solid var(--border);
+}
+.people-list .person-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+}
+.people-list .person-avatar:empty,
+.people-list .person-avatar:has(svg) {
+  background: var(--hover);
+  color: var(--text-2);
+}
+.person-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.person-text strong,
+.person-text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.person-text span {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.input.input-sm {
+  width: auto;
+  height: 30px;
+  padding-block: 0;
+  font-size: 13px;
+}
+.icon-btn.placeholder {
+  visibility: hidden;
+}
+#appbar-signin {
+  text-decoration: none;
+}
+.people-card .error:not(:empty) {
+  margin: 6px 18px 10px;
+}
+
+@media (max-width: 640px) {
+  .auth-card {
+    padding: 24px 20px;
+  }
+  .pw-row {
+    grid-template-columns: 1fr;
+  }
+  .invite-row {
+    flex-wrap: wrap;
+  }
+  .invite-row .field.grow {
+    flex-basis: 100%;
+  }
+  .people-list li {
+    padding: 10px 14px;
   }
 }
 
@@ -2702,6 +2906,12 @@ select.input {
   }
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat:last-child:nth-child(3n + 1) {
+    grid-column: auto;
+  }
+  .stat:last-child:nth-child(2n + 1) {
+    grid-column: 1 / -1;
   }
   .theme-cards {
     gap: 8px;

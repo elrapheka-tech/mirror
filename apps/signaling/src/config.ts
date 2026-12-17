@@ -13,6 +13,9 @@ export interface SignalingConfig {
   /** Guards /admin/*. When null, admin endpoints only answer requests from localhost. */
   adminApiKey: string | null;
   settingsFile: string;
+  accountsFile: string;
+  /** Where a generated signing secret is kept when JWT_SECRET is not set. */
+  secretFile: string;
   jwtSecret: string;
   jwtSecretIsDefault: boolean;
   iceServers: unknown[];
@@ -108,6 +111,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     apiKey: env.API_KEY ? env.API_KEY : null,
     adminApiKey: env.ADMIN_API_KEY ? env.ADMIN_API_KEY : null,
     settingsFile: path.resolve(repoRoot, str(env, 'SETTINGS_FILE', 'data/settings.json')),
+    accountsFile: path.resolve(repoRoot, str(env, 'ACCOUNTS_FILE', 'data/accounts.json')),
+    secretFile: path.resolve(repoRoot, str(env, 'SECRET_FILE', 'data/secret.key')),
     jwtSecret,
     jwtSecretIsDefault: jwtSecret === DEV_SECRET,
     iceServers,

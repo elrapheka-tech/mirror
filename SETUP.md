@@ -54,9 +54,11 @@ Copy `.env.example` to `.env`. `pnpm dev` loads it. An empty value means the def
 | `SIGNALING_HOST` | `0.0.0.0` | HTTP bind address |
 | `SIGNALING_PORT` | `7880` | HTTP and WebSocket port |
 | `WEB_PUBLIC_DIR` | `apps/web/public` | Static files, relative to the repo |
-| `API_KEY` | empty | If set, `POST /tokens` and `GET /stats` require `Authorization: Bearer` |
-| `JWT_SECRET` | a published dev secret | HMAC secret for room tokens. Set this anywhere but a laptop |
-| `ADMIN_API_KEY` | empty | If set, `/admin` and `/admin/settings` require it. If empty, those routes answer only from localhost |
+| `ADMIN_API_KEY` | empty | Setup key for the first account: while no account exists, creating it asks for this key, so a stranger cannot claim a fresh public server. Scripts may also send it as `Authorization: Bearer` to call `/admin/settings` |
+| `API_KEY` | empty | For scripts only: `Authorization: Bearer` with it may mint tokens for any room and read `/stats`, like a member |
+| `JWT_SECRET` | generated | HMAC secret for room tokens and session cookies. If unset, a random one is made on first start and kept in `SECRET_FILE` |
+| `SECRET_FILE` | `data/secret.key` | Where the generated secret is kept |
+| `ACCOUNTS_FILE` | `data/accounts.json` | Accounts (scrypt password hashes) and pending invites, readable by the server user only |
 | `SETTINGS_FILE` | `data/settings.json` | Saved admin settings, including whether recording is allowed |
 | `ICE_SERVERS` | `[]` | JSON array of RTCIceServer objects handed to the browser |
 
@@ -146,9 +148,16 @@ Default model names change as providers release new ones; set the model explicit
 | Method and path | Auth | Purpose |
 | --- | --- | --- |
 | `GET /healthz` | none | `200` when at least one worker is up |
-| `GET /config` | none | `{ iceServers, tokenRequiresApiKey }` for the browser |
-| `POST /tokens` | `API_KEY` if set | Body `{ room, identity, name, ttlSec, canPublish, canSubscribe }` |
-| `GET /stats` | `API_KEY` if set | Rooms, projected Mbps, worker counters, free disk |
+| `GET /config` | none | `{ iceServers }` for the browser |
+| `GET /auth/me` | none | `{ user, setupNeeded, setupNeedsKey }` |
+| `POST /auth/setup` | none, once | Body `{ name, email, password, setupKey }`. Creates the admin while no account exists |
+| `POST /auth/login`, `POST /auth/logout` | none | Body `{ email, password }`. Sets or clears the session cookie. Five wrong passwords lock the email for a while |
+| `GET`, `POST /auth/invites/:token` | invite link | Describe, or accept with `{ name, email, password }` |
+| `PATCH /auth/me`, `POST /auth/password` | member | `{ name }`; `{ current, next }` |
+| `GET /admin/users`, `POST /admin/invites`, `DELETE /admin/invites/:id`, `PATCH`/`DELETE /admin/users/:id`, `POST /admin/users/:id/reset` | admin | Manage people and invites |
+| `GET /rooms/:room` | none | Who is in a meeting, and whether guests may join yet |
+| `POST /tokens` | member, or guest for an open meeting | Body `{ room, name }`. Scripts with `API_KEY` may also pass `identity`, `ttlSec`, `canPublish`, `canSubscribe` |
+| `GET /stats` | member | Rooms, projected Mbps, worker counters, free disk |
 | `GET /admin/settings` | admin | Current settings and how many rooms are recording |
 | `PUT /admin/settings` | admin | Body `{ "recordingEnabled": true }` or `false` |
 | `GET /ws` | room token | WebSocket signaling |

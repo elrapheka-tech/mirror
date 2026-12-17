@@ -164,16 +164,14 @@ function watchPicture(video) {
   track.addEventListener('ended', refresh);
 }
 
-async function getToken(room, name, apiKey) {
+async function getToken(room, name) {
   const fromUrl = new URLSearchParams(location.search).get('token');
   if (fromUrl) return fromUrl;
-  const headers = { 'content-type': 'application/json' };
-  if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-  const identity = `${name}-${crypto.randomUUID().slice(0, 8)}`;
+  // Signed-in members are known from their session cookie; everyone else joins as a guest.
   const res = await fetch('/tokens', {
     method: 'POST',
-    headers,
-    body: JSON.stringify({ room, identity, name }),
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ room, name }),
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error ?? `token request failed (${res.status})`);
@@ -792,7 +790,7 @@ async function join(event) {
   $('#join-label').textContent = 'Joining…';
   try {
     const [token, config] = await Promise.all([
-      getToken(room, name, String(data.get('apiKey') ?? '')),
+      getToken(room, name),
       fetch('/config').then((r) => r.json()),
     ]);
     if (!streamIsLive(state.localStream)) state.localStream = await openMedia();
@@ -1356,7 +1354,22 @@ function rememberRoom(room) {
 // ---------- pages ----------
 
 const ROOM_PATH = /^\/([A-Za-z0-9_-]{1,48})$/;
-const VIEWS = ['home', 'prejoin', 'settings', 'left'];
+const VIEWS = ['home', 'prejoin', 'settings', 'left', 'signin', 'setup', 'invite'];
+/** Paths that are pages, not meeting codes. */
+const RESERVED = new Set(['settings', 'admin', 'signin', 'setup', 'invite']);
+
+/** Who is signed in; pages.js reads it as window.mirrorAuth. */
+let auth = { user: null, setupNeeded: false, setupNeedsKey: false };
+
+async function loadAuth() {
+  try {
+    const res = await fetch('/auth/me');
+    if (res.ok) auth = await res.json();
+  } catch {
+    /* offline: treat as signed out */
+  }
+  window.mirrorAuth = auth;
+}
 let currentView = null;
 
 function showView(view) {
@@ -1382,17 +1395,18 @@ function stopPresencePolling() {
 async function refreshPresence(room) {
   const el = $('#prejoin-presence');
   try {
-    const headers = {};
-    const key = readStore('mirrorApiKey');
-    if (key) headers.authorization = `Bearer ${key}`;
-    const res = await fetch(`/rooms/${encodeURIComponent(room)}`, { headers });
+    const res = await fetch(`/rooms/${encodeURIComponent(room)}`);
     if (!res.ok) throw new Error(String(res.status));
     const p = await res.json();
     if ($('#join-room').value !== room) return;
     const others = p.count - p.names.length;
     const names = others > 0 ? `${p.names.join(', ')} and ${others} more` : p.names.join(' and ').replace(/ and (?=.* and )/g, ', ');
-    el.textContent =
-      p.count === 0 ? 'No one else is here yet' : `${names} ${p.count === 1 ? 'is' : 'are'} in this meeting`;
+    const waiting = !p.open && !auth.user;
+    el.textContent = waiting
+      ? 'Waiting for someone from the team to start this meeting'
+      : p.count === 0
+        ? 'No one else is here yet'
+        : `${names} ${p.count === 1 ? 'is' : 'are'} in this meeting`;
     el.dataset.state = p.recording ? 'recording' : p.count ? 'live' : 'empty';
   } catch {
     el.textContent = '';
@@ -1405,7 +1419,10 @@ function showPrejoin(room) {
   $('#prejoin-code').textContent = room;
   $('#join-error').textContent = '';
   const nameInput = form.querySelector('input[name=name]');
-  if (!nameInput.value) nameInput.value = readStore('mirrorName');
+  if (auth.user) nameInput.value = auth.user.name;
+  else if (!nameInput.value) nameInput.value = readStore('mirrorName');
+  $('#join-as').hidden = !auth.user;
+  $('#join-as').textContent = auth.user ? `Joining as ${auth.user.email}.` : '';
   document.title = `${room} · Mirror`;
   showView('prejoin');
   renderPreview();
@@ -1416,6 +1433,13 @@ function showPrejoin(room) {
   if (!nameInput.value) nameInput.focus();
 }
 
+function showAuthPage(view, title) {
+  document.title = `${title} · Mirror`;
+  stopPreview();
+  showView(view);
+  $(`#view-${view} input:not([type=hidden]):not([readonly])`)?.focus();
+}
+
 function route() {
   if (state.participantId) return;
   const path = location.pathname;
@@ -1423,15 +1447,40 @@ function route() {
   stopPresencePolling();
   $('#views').hidden = false;
   $('#call').hidden = true;
+  if (auth.setupNeeded) {
+    if (path !== '/setup') history.replaceState(null, '', '/setup');
+    showAuthPage('setup', 'Set up');
+    return;
+  }
+  const invite = /^\/invite\/([A-Za-z0-9_-]+)$/.exec(path)?.[1];
+  if (invite) {
+    showAuthPage('invite', 'Create your account');
+    window.dispatchEvent(new CustomEvent('mirror:invite', { detail: invite }));
+    return;
+  }
+  // Meetings are open to guests; every other page needs an account.
+  if (room && !RESERVED.has(room)) {
+    showPrejoin(room);
+    return;
+  }
+  if (!auth.user) {
+    const next = path === '/signin' ? new URLSearchParams(location.search).get('next') : path;
+    const query = next && next !== '/' && next.startsWith('/') ? `?next=${encodeURIComponent(next + location.hash)}` : '';
+    if (`${path}${location.search}` !== `/signin${query}`) history.replaceState(null, '', `/signin${query}`);
+    showAuthPage('signin', 'Sign in');
+    return;
+  }
+  if (path === '/signin' || path === '/setup') {
+    const next = new URLSearchParams(location.search).get('next');
+    history.replaceState(null, '', next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
+    route();
+    return;
+  }
   if (path === '/settings') {
     document.title = 'Settings · Mirror';
     showView('settings');
     void startPreview();
     if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
-    return;
-  }
-  if (room && room !== 'settings' && room !== 'admin') {
-    showPrejoin(room);
     return;
   }
   if (path !== '/') history.replaceState(null, '', '/');
@@ -1545,8 +1594,6 @@ const legacyRoom = new URLSearchParams(location.search).get('room');
 if (legacyRoom && /^[A-Za-z0-9_-]{1,48}$/.test(legacyRoom)) history.replaceState(null, '', `/${legacyRoom}`);
 const savedName = readStore('mirrorName');
 if (savedName) form.querySelector('input[name=name]').value = savedName;
-const savedApiKey = readStore('mirrorApiKey');
-if (savedApiKey) form.querySelector('input[name=apiKey]').value = savedApiKey;
 
 document.addEventListener('click', (event) => {
   const link = event.target.closest?.('a[data-link]');
@@ -1561,16 +1608,15 @@ window.addEventListener('popstate', () => route());
 window.addEventListener('mirror:navigate', (event) => navigate(event.detail));
 $('#prejoin-copy').onclick = () => void copyInvite($('#join-room').value);
 
-fetch('/config')
-  .then((r) => r.json())
-  .then((c) => {
-    if (c.tokenRequiresApiKey && !new URLSearchParams(location.search).has('token')) {
-      $('#api-key-row').hidden = false;
-    }
-  })
-  .catch(() => {});
+// pages.js announces sign-in, sign-up, sign-out, and profile changes.
+window.addEventListener('mirror:auth', (event) => {
+  auth = { ...auth, ...event.detail.auth };
+  window.mirrorAuth = auth;
+  if (event.detail.next !== undefined) navigate(event.detail.next);
+});
 
 syncMediaButtons();
+await loadAuth();
 route();
 
 // Read-only hooks for scripts/e2e.ts.

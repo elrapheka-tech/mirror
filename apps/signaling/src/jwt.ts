@@ -9,6 +9,8 @@ export interface AccessClaims {
   room: string;
   canPublish: boolean;
   canSubscribe: boolean;
+  /** Joined by link without an account; guests cannot start or stop recording. */
+  guest?: boolean;
   iat: number;
   exp: number;
 }

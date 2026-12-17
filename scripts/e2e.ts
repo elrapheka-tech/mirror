@@ -47,6 +47,10 @@ const server = spawn(process.execPath, ['apps/signaling/src/main.ts'], {
     MEDIA_PORT_BASE: String(Number(process.env.E2E_MEDIA_PORT ?? 41000)),
     ANNOUNCED_IP: '127.0.0.1',
     API_KEY: '',
+    ADMIN_API_KEY: '',
+    ACCOUNTS_FILE: path.join(recordingsDir, 'accounts.json'),
+    SETTINGS_FILE: path.join(recordingsDir, 'settings.json'),
+    SECRET_FILE: path.join(recordingsDir, 'secret.key'),
     S3_BUCKET: '',
   },
 });
@@ -70,9 +74,20 @@ try {
   await waitFor('signaling /healthz', async () => (await fetch(`${base}/healthz`)).ok);
   console.log(`server up; recordings in ${recordingsDir}`);
 
+  // Peer 0 is a member, who opens the meeting and records it; the others join as guests.
+  const setup = await fetch(`${base}/auth/setup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'peer0', email: 'peer0@e2e.test', password: 'e2e-password' }),
+  });
+  if (!setup.ok) fail(`could not create the e2e account: ${await setup.text()}`);
+  const session = /mirror_session=([^;]+)/.exec(setup.headers.get('set-cookie') ?? '')?.[1];
+  if (!session) fail('setup did not set a session cookie');
+
   const pages: Page[] = [];
   for (let i = 0; i < PEERS; i++) {
     const context = await browser.newContext({ permissions: ['camera', 'microphone'] });
+    if (i === 0) await context.addCookies([{ name: 'mirror_session', value: session, url: base }]);
     const page = await context.newPage();
     page.on('pageerror', (e) => console.error(`[peer ${i}] page error: ${e.message}`));
     page.on('dialog', (dialog) => void dialog.accept());

@@ -35,6 +35,7 @@ interface Participant {
   id: string;
   identity: string;
   name: string;
+  guest: boolean;
   roomId: string;
   conn: Connection;
   cameraOn: boolean;
@@ -248,6 +249,7 @@ export class RoomManager {
       id,
       identity: claims.sub,
       name: claims.name || claims.sub,
+      guest: claims.guest === true,
       roomId: room.id,
       conn,
       cameraOn: true,
@@ -270,7 +272,7 @@ export class RoomManager {
       slotMids: { video: plan.recvVideo.map((m) => m.mid), audio: plan.recvAudio.map((m) => m.mid) },
       participants: others,
       recording: room.record,
-      recordingAllowed: this.settings.get().recordingEnabled,
+      recordingAllowed: this.settings.get().recordingEnabled && !participant.guest,
       transcribing: this.aiFlags() !== null,
     });
     this.broadcast(room, { type: 'participantJoined', participant: this.info(participant) }, id);
@@ -338,6 +340,7 @@ export class RoomManager {
     if (room.record === on || room.recordBusy) return;
     const refuse = (message: string) =>
       participant.conn.send({ type: 'error', code: 'recording_unavailable', message });
+    if (participant.guest) return refuse('Only team members can start or stop recording.');
     room.recordBusy = true;
     try {
       if (on) {

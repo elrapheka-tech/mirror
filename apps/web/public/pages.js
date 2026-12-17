@@ -5,8 +5,6 @@
 
 const $ = (sel) => document.querySelector(sel);
 const NAME_KEY = 'mirrorName';
-const API_KEY = 'mirrorApiKey';
-const ADMIN_KEY = 'mirrorAdminKey';
 const RECENT_KEY = 'mirrorRecentRooms';
 const ROOM_NAME = /^[A-Za-z0-9_-]{1,48}$/;
 
@@ -40,9 +38,30 @@ function write(storage, key, value) {
   }
 }
 
-function authHeaders(storage, keyName) {
-  const key = read(storage, keyName);
-  return key ? { authorization: `Bearer ${key}` } : {};
+function me() {
+  return window.mirrorAuth?.user ?? null;
+}
+
+/** Tells app.js who is signed in now, and optionally where to go next. */
+function announceAuth(auth, next) {
+  window.dispatchEvent(new CustomEvent('mirror:auth', { detail: { auth, next } }));
+}
+
+/** JSON request that throws the server's error message. */
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `request failed (${res.status})`), { status: res.status });
+  return data;
+}
+
+function nextPath() {
+  const next = new URLSearchParams(location.search).get('next');
+  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
 }
 
 function initials(name) {
@@ -68,14 +87,81 @@ function tickClock() {
   $('#appbar-clock').textContent = `${clockFormat.format(now)} · ${dateFormat.format(now)}`;
 }
 
-function renderMe() {
-  const name = read(localStorage, NAME_KEY).trim();
+function renderMe(view) {
+  const user = me();
+  const name = user?.name ?? '';
   for (const el of [$('#me-avatar'), $('#profile-avatar')]) {
     el.textContent = initials(name);
     el.style.setProperty('--avatar', name ? avatarColor(name) : 'var(--text-3)');
   }
-  $('.me-chip').title = name ? `${name} · profile` : 'Set your name';
+  $('#appbar-me').title = user ? `${user.name} · ${user.email}` : '';
+  $('#appbar-me').hidden = !user;
+  $('#appbar-settings').hidden = !user;
+  // Guests on a meeting page may want to sign in; the auth pages already are that.
+  $('#appbar-signin').hidden = Boolean(user) || ['signin', 'setup', 'invite'].includes(view);
+  for (const el of document.querySelectorAll('[data-admin]')) el.hidden = user?.role !== 'admin';
 }
+
+// ---------- sign in, setup, invites ----------
+
+function formBusy(formEl, busy) {
+  for (const el of formEl.querySelectorAll('button, input')) if (!el.readOnly) el.disabled = busy;
+}
+
+async function submitAuth(event, url, errorSel) {
+  event.preventDefault();
+  const formEl = event.currentTarget;
+  const error = $(errorSel);
+  error.textContent = '';
+  const body = Object.fromEntries(new FormData(formEl));
+  formBusy(formEl, true);
+  try {
+    const { user } = await api('POST', url, body);
+    write(localStorage, NAME_KEY, user.name);
+    formEl.reset();
+    announceAuth({ user, setupNeeded: false, setupNeedsKey: false }, nextPath());
+  } catch (err) {
+    error.textContent = err.message;
+    error.focus();
+  } finally {
+    formBusy(formEl, false);
+  }
+}
+
+$('#signin-form').addEventListener('submit', (e) => void submitAuth(e, '/auth/login', '#signin-error'));
+$('#setup-form').addEventListener('submit', (e) => void submitAuth(e, '/auth/setup', '#setup-error'));
+
+let inviteToken = '';
+window.addEventListener('mirror:invite', async (event) => {
+  inviteToken = event.detail;
+  const email = $('#invite-email');
+  $('#invite-error').textContent = '';
+  $('#invite-fields').hidden = false;
+  $('#invite-submit').hidden = false;
+  email.readOnly = false;
+  try {
+    const invite = await api('GET', `/auth/invites/${inviteToken}`);
+    if (invite.email) {
+      email.value = invite.email;
+      email.readOnly = true;
+    }
+    $('#invite-form h1').textContent = invite.reset ? 'Choose a new password' : 'Join your team on Mirror';
+    $('#invite-submit').textContent = invite.reset ? 'Save password and sign in' : 'Create account';
+    $('#invite-name-row').hidden = invite.reset;
+    $('#invite-name').required = !invite.reset;
+    $('#invite-lede').textContent = invite.reset
+      ? 'Your admin made this link so you can sign in again. It works once.'
+      : me()
+        ? `You're signed in as ${me().email}. Creating this account signs you in as the new one instead.`
+        : 'Create your account to start and join meetings.';
+  } catch (err) {
+    $('#invite-fields').hidden = true;
+    $('#invite-submit').hidden = true;
+    $('#invite-lede').textContent = '';
+    $('#invite-error').textContent = err.message;
+  }
+});
+$('#invite-form').addEventListener('submit', (e) => void submitAuth(e, `/auth/invites/${inviteToken}`, '#invite-error'));
 
 // ---------- home ----------
 
@@ -200,25 +286,21 @@ function recordingSummary(status) {
 }
 
 async function refreshServer() {
+  if (me()?.role !== 'admin') return;
   const box = $('#stats');
   const error = $('#stats-error');
   const checks = $('#setup-checks');
   error.textContent = '';
-  const [health, statsRes, config, admin] = await Promise.all([
+  const [health, statsRes, admin] = await Promise.all([
     fetch('/healthz')
       .then((r) => r.json())
       .catch(() => null),
-    fetch('/stats', { headers: authHeaders(localStorage, API_KEY) }).catch(() => null),
-    fetch('/config')
-      .then((r) => r.json())
-      .catch(() => null),
-    fetch('/admin/settings', { headers: authHeaders(sessionStorage, ADMIN_KEY) }).catch(() => null),
+    fetch('/stats').catch(() => null),
+    fetch('/admin/settings').catch(() => null),
   ]);
 
   box.textContent = '';
-  if (statsRes?.status === 401) {
-    error.textContent = 'This server needs an API key to show activity. Add it below.';
-  } else if (statsRes?.ok) {
+  if (statsRes?.ok) {
     const stats = await statsRes.json();
     box.append(
       stat(String(stats.rooms ?? 0), 'Live meetings'),
@@ -236,12 +318,7 @@ async function refreshServer() {
   checks.textContent = '';
   checks.append(
     checkRow('Media', health?.ok ? `${health.workers} media worker${health.workers === 1 ? '' : 's'} running` : 'No media workers running', Boolean(health?.ok)),
-    checkRow(
-      'Joining',
-      config?.tokenRequiresApiKey ? 'Requires an API key' : 'Anyone with a meeting link can join',
-      true,
-    ),
-    checkRow('Server settings', admin?.ok ? 'You can change them from here' : 'Need the admin key', Boolean(admin?.ok)),
+    checkRow('Joining', 'Members start meetings; guests join by link once a meeting has started', true),
   );
 
   const toggle = $('#record-new');
@@ -357,7 +434,7 @@ $('#ai-form').addEventListener('submit', async (event) => {
   try {
     const res = await fetch('/admin/settings', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', ...authHeaders(sessionStorage, ADMIN_KEY) },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ai: { transcribe: provider('transcribe', 'ai-t'), notes: provider('notes', 'ai-n') } }),
     });
     const data = await res.json();
@@ -375,7 +452,7 @@ async function testAi(kind) {
   try {
     const res = await fetch('/admin/ai/test', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...authHeaders(sessionStorage, ADMIN_KEY) },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ kind }),
     });
     const data = await res.json();
@@ -390,9 +467,12 @@ $('#ai-test-t').onclick = () => void testAi('transcribe');
 $('#ai-test-n').onclick = () => void testAi('notes');
 
 function fillSettings() {
-  $('#setting-name').value = read(localStorage, NAME_KEY);
-  $('#setting-api-key').value = read(localStorage, API_KEY);
-  $('#setting-admin-key').value = read(sessionStorage, ADMIN_KEY);
+  const user = me();
+  if (!user) return;
+  $('#setting-name').value = user.name;
+  $('#profile-email').textContent = user.email;
+  $('#profile-role').textContent = user.role === 'admin' ? 'Admin' : 'Member';
+  $('#profile-status').textContent = '';
 }
 
 function markSection() {
@@ -402,24 +482,178 @@ function markSection() {
   }
 }
 
-$('#setting-name').addEventListener('input', () => {
-  write(localStorage, NAME_KEY, $('#setting-name').value.trim());
-  renderMe();
-  const name = $('#join-form input[name=name]');
-  if (name) name.value = $('#setting-name').value.trim();
+$('#setting-name').addEventListener('change', async () => {
+  const name = $('#setting-name').value.trim();
+  const status = $('#profile-status');
+  if (!name || name === me()?.name) return;
+  try {
+    const { user } = await api('PATCH', '/auth/me', { name });
+    write(localStorage, NAME_KEY, user.name);
+    announceAuth({ user });
+    renderMe('settings');
+    status.textContent = 'Saved.';
+  } catch (err) {
+    status.textContent = err.message;
+  }
 });
 
-$('#setting-api-key').addEventListener('change', () => {
-  write(localStorage, API_KEY, $('#setting-api-key').value);
-  const field = $('#join-form input[name=apiKey]');
-  if (field) field.value = $('#setting-api-key').value;
-  void refreshServer();
+$('#sign-out').onclick = async () => {
+  await api('POST', '/auth/logout').catch(() => undefined);
+  location.href = '/signin';
+};
+
+$('#password-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('#pw-error').textContent = '';
+  $('#pw-status').textContent = 'Saving…';
+  try {
+    await api('POST', '/auth/password', { current: $('#pw-current').value, next: $('#pw-next').value });
+    $('#password-form').reset();
+    $('#pw-status').textContent = 'Password changed. Other devices are signed out.';
+  } catch (err) {
+    $('#pw-status').textContent = '';
+    $('#pw-error').textContent = err.message;
+  }
 });
 
-$('#setting-admin-key').addEventListener('change', () => {
-  write(sessionStorage, ADMIN_KEY, $('#setting-admin-key').value);
-  void refreshServer();
+// ---------- people (admins) ----------
+
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
+function personRow({ title, detail, avatarName, controls }) {
+  const li = document.createElement('li');
+  const avatar = document.createElement('span');
+  avatar.className = 'person-avatar';
+  avatar.textContent = avatarName ? initials(avatarName) : '';
+  if (avatarName) avatar.style.setProperty('--avatar', avatarColor(avatarName));
+  else avatar.append(icon('link', 'sm'));
+  const text = document.createElement('span');
+  text.className = 'person-text';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  const small = document.createElement('span');
+  small.textContent = detail;
+  text.append(strong, small);
+  li.append(avatar, text, ...controls);
+  return li;
+}
+
+function removeButton(label, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'icon-btn sm';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.append(icon('trash', 'sm'));
+  button.onclick = onClick;
+  return button;
+}
+
+async function refreshPeople() {
+  if (me()?.role !== 'admin') return;
+  const list = $('#people-list');
+  const error = $('#people-error');
+  error.textContent = '';
+  let data;
+  try {
+    data = await api('GET', '/admin/users');
+  } catch (err) {
+    error.textContent = err.message;
+    return;
+  }
+  list.textContent = '';
+  const act = async (fn) => {
+    error.textContent = '';
+    try {
+      await fn();
+    } catch (err) {
+      error.textContent = err.message;
+    }
+    await refreshPeople();
+  };
+  for (const user of data.users) {
+    const self = user.id === me().id;
+    const role = document.createElement('select');
+    role.className = 'input input-sm';
+    role.setAttribute('aria-label', `Role for ${user.name}`);
+    for (const [value, label] of [['member', 'Member'], ['admin', 'Admin']]) role.add(new Option(label, value, false, user.role === value));
+    role.disabled = self;
+    role.onchange = () => void act(() => api('PATCH', `/admin/users/${user.id}`, { role: role.value }));
+    const reset = document.createElement('button');
+    reset.type = 'button';
+    reset.className = 'icon-btn sm';
+    reset.title = self ? 'Change your password under Profile' : `Make a password reset link for ${user.name}`;
+    reset.setAttribute('aria-label', reset.title);
+    reset.append(icon('key', 'sm'));
+    reset.disabled = self;
+    reset.onclick = () =>
+      void act(async () => {
+        const data = await api('POST', `/admin/users/${user.id}/reset`);
+        $('#invite-link').value = `${location.origin}${data.path}`;
+        $('#invite-result').hidden = false;
+        $('#invite-result-label').textContent = `Password reset link for ${user.name}. It works once and expires in 24 hours.`;
+        $('#invite-create').scrollIntoView({ block: 'nearest' });
+      });
+    const controls = [role, reset];
+    if (self) {
+      // Keeps the role menus lined up with the rows that have a remove button.
+      const gap = document.createElement('span');
+      gap.className = 'icon-btn sm placeholder';
+      gap.setAttribute('aria-hidden', 'true');
+      controls.push(gap);
+    } else {
+      controls.push(
+        removeButton(`Remove ${user.name}`, () => {
+          if (confirm(`Remove ${user.name} (${user.email})? They can no longer sign in or start meetings.`)) {
+            void act(() => api('DELETE', `/admin/users/${user.id}`));
+          }
+        }),
+      );
+    }
+    list.append(personRow({ title: self ? `${user.name} (you)` : user.name, detail: user.email, avatarName: user.name, controls }));
+  }
+  for (const invite of data.invites) {
+    const chip = document.createElement('span');
+    chip.className = 'role-chip muted';
+    chip.textContent = 'Invited';
+    list.append(
+      personRow({
+        title: invite.email ?? 'Anyone with the link',
+        detail: `${invite.role === 'admin' ? 'Admin' : 'Member'} invite · expires ${dayFormat.format(invite.expiresAt)}`,
+        avatarName: '',
+        controls: [chip, removeButton('Revoke invite', () => void act(() => api('DELETE', `/admin/invites/${invite.id}`)))],
+      }),
+    );
+  }
+}
+
+$('#invite-create').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('#invite-create-error').textContent = '';
+  try {
+    const email = $('#invite-new-email').value.trim();
+    const data = await api('POST', '/admin/invites', { email: email || undefined, role: $('#invite-new-role').value });
+    $('#invite-link').value = `${location.origin}${data.path}`;
+    $('#invite-result').hidden = false;
+    $('#invite-result-label').textContent = 'Invite link. Send it to them:';
+    $('#invite-new-email').value = '';
+    $('#invite-link').select();
+    await refreshPeople();
+  } catch (err) {
+    $('#invite-create-error').textContent = err.message;
+  }
 });
+
+$('#invite-copy').onclick = async () => {
+  const link = $('#invite-link').value;
+  try {
+    await navigator.clipboard.writeText(link);
+    $('#invite-copy').lastChild.textContent = ' Copied';
+    setTimeout(() => ($('#invite-copy').lastChild.textContent = ' Copy'), 1500);
+  } catch {
+    $('#invite-link').select();
+  }
+};
 
 $('#record-new').addEventListener('change', async () => {
   const toggle = $('#record-new');
@@ -427,7 +661,7 @@ $('#record-new').addEventListener('change', async () => {
   try {
     const res = await fetch('/admin/settings', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', ...authHeaders(sessionStorage, ADMIN_KEY) },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ recordingEnabled: toggle.checked }),
     });
     const data = await res.json();
@@ -462,7 +696,8 @@ for (const section of sections) observer.observe(section);
 
 window.addEventListener('mirror:view', (event) => {
   const view = event.detail;
-  renderMe();
+  renderMe(view);
+  if (view === 'setup') $('#setup-key-row').hidden = !window.mirrorAuth?.setupNeedsKey;
   if (view === 'home') {
     renderRecent();
     $('#code-error').textContent = '';
@@ -470,10 +705,11 @@ window.addEventListener('mirror:view', (event) => {
   if (view === 'settings') {
     fillSettings();
     markSection();
+    $('#invite-result').hidden = true;
     void refreshServer();
+    void refreshPeople();
   }
 });
 
 tickClock();
 setInterval(tickClock, 15_000);
-renderMe();
