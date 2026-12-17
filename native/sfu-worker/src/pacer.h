@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common.h"
+#include "twcc.h"
 
 enum {
     PRIO_AUDIO = 0,
@@ -41,6 +42,9 @@ typedef struct {
     uint32_t drops_window;
     uint64_t last_drop_ms;
     bool loss_limited; /* recent receiver report showed loss; REMB may cap the rate */
+    /* Transport-cc delay-based limit, in force until delay_until_ms (after a detected queue). */
+    double delay_bps;
+    uint64_t delay_until_ms;
 } pacer_t;
 
 typedef void (*pacer_send_fn)(void *user, uint8_t *data, size_t len);

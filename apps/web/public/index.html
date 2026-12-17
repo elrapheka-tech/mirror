@@ -562,10 +562,16 @@
               <h1 id="rd-title" translate="no"></h1>
               <p id="rd-meta" class="page-lede"></p>
             </div>
+            <div class="rd-actions">
+            <button type="button" id="rd-transcribe" class="btn" hidden>
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sparkles" /></svg>
+              <span id="rd-transcribe-label">Transcribe</span>
+            </button>
             <button type="button" id="rd-delete" class="btn btn-danger-ghost" hidden>
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#trash" /></svg>
               Delete
             </button>
+            </div>
           </header>
           <p id="rd-error" class="error" role="alert"></p>
           <div class="rd-layout" id="rd-body" hidden>

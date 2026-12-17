@@ -16,9 +16,13 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 - A Recordings page lists past recordings. Each one plays the room video (or one person's own video), shows the AI notes and a searchable transcript where clicking a line jumps the video there, and offers every file for download. Members see recordings of meetings they were in; admins see all of them and can delete them.
 - Admins allow or block recording, and set up AI transcription, under Settings > Server. The choices are saved in `data/settings.json`.
 - Recording costs almost no CPU during a call: the worker writes the packets it already has to disk. When a session stops, each person's audio and video is copied into their own WebM within seconds, with no re-encoding.
-- One room file per session, `room.mp4` (every camera in a 720p 16:9 grid at 15 fps, everyone's audio mixed), built later from a queue: one at a time, single-threaded, at the lowest CPU priority, and by default only while no meeting is live. See `RECORDING_COMPOSE` in [SETUP.md](SETUP.md).
+- One room file per session, `room.mp4` (every camera in a 720p 16:9 grid at 24 fps, everyone's audio mixed), built later from a queue: one at a time, single-threaded, at the lowest CPU priority, and by default only while no meeting is live. See `RECORDING_COMPOSE` in [SETUP.md](SETUP.md).
 - VP9 preferred, VP8 if the room's first participant cannot send VP9.
-- A single tile keeps the full frame rate. Grid video is capped around 15 fps by dropping the top temporal layer, and under loss it drops further.
+- Cameras send 24 fps in two temporal layers. Every viewer gets the full 24 fps; a viewer whose connection is struggling drops to 12.
+- Lip sync: each speaker's voice arrives in the same media stream as their tile, and the server sends RTCP sender reports for every stream it forwards, so browsers line audio up with video.
+- Transport-wide congestion control in both directions: the server reports arrival times so each browser's own estimator sizes its upload, and it reads viewers' reports to back off a download before a building queue turns into loss.
+- Recordings made before AI was set up, or whose transcription failed, can be transcribed from the recording page.
+- Client protocol, for SDKs: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Run it locally
 

@@ -96,7 +96,7 @@ Joins are refused when the projected outbound rate would pass `CAPACITY_MBPS`. T
 | Variable | Default |
 | --- | --- |
 | `CAPACITY_MBPS` | `900` |
-| `VIDEO_TILE_KBPS` | `80` |
+| `VIDEO_TILE_KBPS` | `120` |
 | `AUDIO_KBPS` | `40` |
 | `AVG_SPEAKERS` | `1.5` |
 

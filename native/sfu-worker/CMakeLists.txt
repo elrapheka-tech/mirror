@@ -38,10 +38,11 @@ add_library(sfucore STATIC
   src/recorder.c
   src/net.c
   src/pacer.c
+  src/twcc.c
   src/room.c
   src/ipc.c)
 target_include_directories(sfucore PUBLIC src)
-target_link_libraries(sfucore PUBLIC OpenSSL::SSL OpenSSL::Crypto PkgConfig::SRTP2 PkgConfig::LIBUV)
+target_link_libraries(sfucore PUBLIC OpenSSL::SSL OpenSSL::Crypto PkgConfig::SRTP2 PkgConfig::LIBUV m)
 target_compile_options(sfucore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(sfu-worker src/main.c)

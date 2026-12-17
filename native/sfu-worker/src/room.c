@@ -9,6 +9,7 @@
 #include "recorder.h"
 #include "rtp.h"
 #include "stun.h"
+#include "twcc.h"
 
 #include <netinet/in.h>
 #include <openssl/rand.h>
@@ -66,6 +67,11 @@ typedef struct {
     uint16_t last_pid;
     uint8_t tl0_off;
     uint8_t last_tl0;
+    /* For sender reports: what went out on this slot, and whether a report is due now (the
+     * slot's timestamp mapping changed, so receivers need the new one to keep lip sync). */
+    uint32_t sent_packets;
+    uint32_t sent_octets;
+    bool sr_due;
 } slot_t;
 
 typedef struct {
@@ -79,6 +85,10 @@ typedef struct {
     uint32_t lsr;
     uint64_t lsr_ms;
     uint32_t ssrc;
+    /* The publisher's latest sender report: its clock (NTP) against this stream's RTP time. */
+    bool sr_valid;
+    uint64_t sr_ntp;
+    uint32_t sr_rtp;
 } rx_stats_t;
 
 typedef struct {
@@ -130,6 +140,15 @@ struct participant {
     slot_t vslot[MAX_VSLOTS];
     slot_t aslot[MAX_ASLOTS];
     slot_t sslot; /* the presenter's screen; ssrc 0 when this client cannot show one */
+    /* Audio paired with each video slot, in the same media stream as that tile, so the browser
+     * syncs a person's voice to their video. Unused when the client offered no paired slots. */
+    slot_t paslot[MAX_VSLOTS];
+    bool paired;
+    /* Transport-wide congestion control: header extension id (0 when not negotiated), arrival
+     * records for this participant's media, and the estimator for what we send them. */
+    uint8_t twcc_ext;
+    twcc_rx_t *trx;
+    twcc_tx_t *ttx;
     char pins[MAX_PINS][ID_MAX];
     int npins;
     int page;
@@ -366,6 +385,9 @@ static void pacer_send(void *user, uint8_t *data, size_t len) {
     if (!s->srtp_ready || !s->has_addr) return;
     bool rtx = data[0] & RTX_MARK;
     data[0] &= (uint8_t)~RTX_MARK;
+    /* Every packet on the wire, retransmissions included, gets the next transport-wide number. */
+    if (s->twcc_ext && s->ttx && (data[0] & 0x10) && len >= 20 && rd16(data + 12) == 0xBEDE)
+        wr16(data + RTP_TWCC_SEQ_OFFSET, twcc_tx_on_send(s->ttx, len, (int64_t)(uv_hrtime() / 1000)));
     if (!rtx && (data[1] & 0x7F) == s->sub_video_pt) history_store(s, data, len, now_ms());
     uint8_t buf[SRTP_BUF];
     memcpy(buf, data, len);
@@ -444,14 +466,18 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
         slot->seq_off = (uint16_t)(slot->last_seq + 1 - pkt->seq);
         slot->ts_off = slot->last_ts + AUDIO_TS_STEP - pkt->ts;
         slot->started = true;
+        slot->sr_due = true;
     }
     uint16_t seq = (uint16_t)(pkt->seq + slot->seq_off);
     uint32_t ts = pkt->ts + slot->ts_off;
     uint8_t out[1500];
     if (pkt->payload_len > sizeof(out) - 12) return;
-    size_t n = rtp_write_header(out, pkt->marker, s->sub_audio_pt, seq, ts, slot->ssrc);
+    if (pkt->payload_len > sizeof(out) - 20) return;
+    size_t n = rtp_write_header(out, pkt->marker, s->sub_audio_pt, seq, ts, slot->ssrc, s->twcc_ext);
     memcpy(out + n, pkt->payload, pkt->payload_len);
     n += pkt->payload_len;
+    slot->sent_packets++;
+    slot->sent_octets += (uint32_t)pkt->payload_len;
     if (seq_newer(seq, slot->last_seq)) {
         slot->last_seq = seq;
         slot->last_ts = ts;
@@ -459,8 +485,9 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
     pacer_enqueue(&s->pacer, PRIO_AUDIO, out, n, now);
 }
 
-/* One tile (a two-person call) keeps every temporal layer. A grid stays at layers 0-1
- * (15 fps). Congestion drops to layer 0 (7.5 fps). */
+/* Cameras send 24 fps as L1T2 (layers 0-1), and every viewer gets both: 24 fps. Congestion
+ * drops to layer 0 (12 fps). Older clients send 30 fps as L1T3; for them layer 2 is forwarded
+ * only to a single tile, so grids stay at 15 fps as before. */
 static int camera_max_tid(const participant_t *s) {
     int active = 0;
     for (int i = 0; i < MAX_VSLOTS; i++) {
@@ -479,6 +506,7 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         slot->need_keyframe = false;
         slot->seq_off = (uint16_t)(slot->last_seq + 1 - pkt->seq);
         slot->ts_off = slot->last_ts + VIDEO_TS_STEP - pkt->ts;
+        slot->sr_due = true;
         if (d->has_picture_id) slot->pid_off = (uint16_t)(slot->last_pid + 1 - d->picture_id);
         if (d->has_tl0picidx) slot->tl0_off = (uint8_t)(slot->last_tl0 + 1 - d->tl0picidx);
     }
@@ -494,11 +522,13 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     uint16_t seq = (uint16_t)(pkt->seq + slot->seq_off);
     uint32_t ts = pkt->ts + slot->ts_off;
     uint8_t out[1500];
-    if (pkt->payload_len > sizeof(out) - 12) return;
-    size_t n = rtp_write_header(out, pkt->marker, s->sub_video_pt, seq, ts, slot->ssrc);
+    if (pkt->payload_len > sizeof(out) - 20) return;
+    size_t n = rtp_write_header(out, pkt->marker, s->sub_video_pt, seq, ts, slot->ssrc, s->twcc_ext);
     uint8_t *payload = out + n;
     memcpy(payload, pkt->payload, pkt->payload_len);
     n += pkt->payload_len;
+    slot->sent_packets++;
+    slot->sent_octets += (uint32_t)pkt->payload_len;
     uint16_t pid = 0;
     uint8_t tl0 = 0;
     if (d->has_picture_id) {
@@ -538,10 +568,17 @@ static void on_audio(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     for (int i = 0; i < r->nmembers; i++) {
         participant_t *s = r->members[i];
         if (s == p || !s->srtp_ready) continue;
-        for (int k = 0; k < MAX_ASLOTS; k++) {
+        bool sent = false;
+        for (int k = 0; k < MAX_ASLOTS && !sent; k++) {
             if (s->aslot[k].src == p) {
                 forward_audio(s, &s->aslot[k], pkt, now);
-                break;
+                sent = true;
+            }
+        }
+        for (int k = 0; s->paired && k < MAX_VSLOTS && !sent; k++) {
+            if (s->paslot[k].src == p) {
+                forward_audio(s, &s->paslot[k], pkt, now);
+                sent = true;
             }
         }
     }
@@ -637,6 +674,8 @@ static slot_t *slot_by_ssrc(participant_t *s, uint32_t ssrc) {
     for (int k = 0; k < MAX_ASLOTS; k++)
         if (s->aslot[k].ssrc == ssrc) return &s->aslot[k];
     if (s->sslot.ssrc && s->sslot.ssrc == ssrc) return &s->sslot;
+    for (int k = 0; s->paired && k < MAX_VSLOTS; k++)
+        if (s->paslot[k].ssrc == ssrc) return &s->paslot[k];
     return NULL;
 }
 
@@ -688,13 +727,22 @@ static void handle_rtcp(participant_t *p, uint8_t *buf, size_t len, uint64_t now
                 if (st) {
                     st->lsr = lsr;
                     st->lsr_ms = now;
+                    st->sr_ntp = ((uint64_t)rd32(pk + 8) << 32) | rd32(pk + 12);
+                    st->sr_rtp = rd32(pk + 16);
+                    st->sr_valid = true;
                 }
                 handle_report_blocks(p, pk + 28, fmt, plen - 28, now);
             }
             break;
         case RTCP_RR: handle_report_blocks(p, pk + 8, fmt, plen - 8, now); break;
         case RTCP_RTPFB:
-            if (fmt == 1 && plen >= 16) {
+            if (fmt == 15 && p->ttx) {
+                /* Transport-cc feedback on what we sent this subscriber. */
+                twcc_tx_on_feedback(p->ttx, pk, plen, (int64_t)(uv_hrtime() / 1000), g_cfg.min_bps,
+                                    g_cfg.max_bps);
+                p->pacer.delay_bps = p->ttx->estimate_bps;
+                p->pacer.delay_until_ms = (uint64_t)(p->ttx->limit_until_us / 1000);
+            } else if (fmt == 1 && plen >= 16) {
                 uint32_t media = rd32(pk + 8);
                 for (size_t f = 12; f + 4 <= plen; f += 4) {
                     uint16_t pid = rd16(pk + f), blp = rd16(pk + f + 2);
@@ -737,6 +785,8 @@ static void clear_slot_refs(room_t *r, participant_t *gone) {
                 s->slots_dirty = true;
             }
         if (s->sslot.src == gone) s->sslot.src = NULL;
+        for (int k = 0; s->paired && k < MAX_VSLOTS; k++)
+            if (s->paslot[k].src == gone) s->paslot[k].src = NULL;
     }
     if (r->presenter == gone) r->presenter = NULL;
     for (int k = 0; k < r->naudio_sel; k++)
@@ -772,6 +822,8 @@ static void remove_participant(participant_t *p) {
     }
     pacer_free(&p->pacer);
     for (int i = 0; i < HISTORY_SIZE; i++) free(p->hist[i].data);
+    free(p->trx);
+    free(p->ttx);
     free(p);
 }
 
@@ -884,6 +936,11 @@ void room_on_packet(const struct sockaddr *from, uint8_t *buf, size_t len) {
     if (srtp_unprotect(p->srtp_in, buf, &l) != srtp_err_status_ok) return;
     rtp_pkt_t pkt;
     if (!rtp_parse(buf, (size_t)l, &pkt)) return;
+    if (p->twcc_ext && p->trx) {
+        const uint8_t *v;
+        if (rtp_find_ext(&pkt, p->twcc_ext, &v) == 2)
+            twcc_rx_on_packet(p->trx, rd16(v), (int64_t)(uv_hrtime() / 1000));
+    }
     if (p->pub_audio_pt && pkt.pt == p->pub_audio_pt) on_audio(p, &pkt, now);
     else if (p->pub_video_pt && pkt.pt == p->pub_video_pt) {
         if (p->screen_ssrc && pkt.ssrc == p->screen_ssrc) on_screen(p, &pkt, now);
@@ -993,31 +1050,42 @@ static void update_room_speakers(room_t *r, uint64_t now) {
     }
 }
 
+static bool audio_selected(const room_t *r, const participant_t *q) {
+    for (int i = 0; i < r->naudio_sel; i++)
+        if (r->audio_sel[i] == q) return true;
+    return false;
+}
+
+static void set_aslot(participant_t *s, slot_t *slot, participant_t *q) {
+    if (slot->src == q) return;
+    slot->src = q;
+    slot->started = false;
+    s->slots_dirty = true;
+}
+
+/* Selected speakers who have a tile speak through that tile's paired audio slot, so their
+ * voice syncs with their video; everyone else selected uses the shared audio slots. */
 static void assign_audio(room_t *r, participant_t *s) {
+    for (int k = 0; s->paired && k < MAX_VSLOTS; k++) {
+        participant_t *q = s->vslot[k].src;
+        set_aslot(s, &s->paslot[k], q && q != s && audio_selected(r, q) ? q : NULL);
+    }
     for (int k = 0; k < MAX_ASLOTS; k++) {
         participant_t *src = s->aslot[k].src;
         if (!src) continue;
-        bool keep = false;
-        for (int i = 0; i < r->naudio_sel; i++) keep |= r->audio_sel[i] == src;
-        if (!keep) {
-            s->aslot[k].src = NULL;
-            s->slots_dirty = true;
-        }
+        bool keep = audio_selected(r, src) && !(s->paired && vslot_of(s, src) >= 0);
+        if (!keep) set_aslot(s, &s->aslot[k], NULL);
     }
     for (int i = 0; i < r->naudio_sel; i++) {
         participant_t *q = r->audio_sel[i];
-        if (q == s) continue;
+        if (q == s || (s->paired && vslot_of(s, q) >= 0)) continue;
         int free_k = -1;
         bool present = false;
         for (int k = 0; k < MAX_ASLOTS; k++) {
             if (s->aslot[k].src == q) present = true;
             else if (!s->aslot[k].src && free_k < 0) free_k = k;
         }
-        if (!present && free_k >= 0) {
-            s->aslot[free_k].src = q;
-            s->aslot[free_k].started = false;
-            s->slots_dirty = true;
-        }
+        if (!present && free_k >= 0) set_aslot(s, &s->aslot[free_k], q);
     }
 }
 
@@ -1170,6 +1238,50 @@ static void apply_congestion(participant_t *s, uint64_t now) {
     }
 }
 
+/* ---------- sender reports and transport-cc feedback ---------- */
+
+/* Appends a sender report for one forwarded slot, translating the publisher's own report onto
+ * the slot's timeline. Returns the bytes written (0 when there is nothing to report yet). */
+static size_t slot_sr(slot_t *slot, const rx_stats_t *src_stats, uint8_t *out) {
+    if (!slot->src || !slot->sent_packets || !src_stats->sr_valid) return 0;
+    if (slot->need_keyframe) return 0; /* offsets for the new source are not set yet */
+    slot->sr_due = false;
+    return rtcp_build_sr(out, slot->ssrc, src_stats->sr_ntp, src_stats->sr_rtp + slot->ts_off,
+                         slot->sent_packets, slot->sent_octets);
+}
+
+static void send_sender_reports(participant_t *s, bool all) {
+    uint8_t b[1200];
+    size_t n = 0;
+#define ADD(slot, stats)                                                                           \
+    do {                                                                                           \
+        if (n + 28 > sizeof(b)) {                                                                  \
+            send_rtcp(s, b, n);                                                                    \
+            n = 0;                                                                                 \
+        }                                                                                          \
+        if ((all || (slot)->sr_due) && (slot)->src) n += slot_sr((slot), (stats), b + n);          \
+    } while (0)
+    for (int k = 0; k < MAX_VSLOTS; k++) {
+        if (s->vslot[k].src) ADD(&s->vslot[k], &s->vslot[k].src->vstats);
+        if (s->paired && s->paslot[k].src) ADD(&s->paslot[k], &s->paslot[k].src->astats);
+    }
+    for (int k = 0; k < MAX_ASLOTS; k++)
+        if (s->aslot[k].src) ADD(&s->aslot[k], &s->aslot[k].src->astats);
+    if (s->sslot.src) ADD(&s->sslot, &s->sslot.src->sstats);
+#undef ADD
+    if (n) send_rtcp(s, b, n);
+}
+
+static void send_twcc_feedback(participant_t *p) {
+    if (!p->twcc_ext || !p->trx || !p->srtp_ready) return;
+    uint32_t media = p->vstats.init ? p->vstats.ssrc : p->astats.ssrc;
+    uint8_t b[1400];
+    size_t n;
+    /* A burst may need more than one packet to report. */
+    for (int i = 0; i < 4 && (n = twcc_rx_build_feedback(p->trx, b, sizeof(b), SERVER_SSRC, media)); i++)
+        send_rtcp(p, b, n);
+}
+
 /* ---------- timers ---------- */
 
 void room_tick_pacer(void) {
@@ -1188,11 +1300,17 @@ void room_tick_100ms(void) {
         update_room_speakers(r, now);
         for (int k = 0; k < r->nmembers; k++) {
             participant_t *s = r->members[k];
-            assign_audio(r, s);
             assign_video(r, s, now);
+            assign_audio(r, s); /* after video: paired audio follows the tiles */
             assign_screen(r, s);
             emit_slots(s, now);
         }
+    }
+    for (int i = 0; i < g_nparts; i++) {
+        participant_t *p = g_parts[i];
+        if (!p->srtp_ready) continue;
+        send_twcc_feedback(p);
+        send_sender_reports(p, false); /* only slots whose mapping just changed */
     }
 }
 
@@ -1229,6 +1347,7 @@ void room_tick_1s(void) {
             }
             send_rtcp(p, b, n);
         }
+        send_sender_reports(p, true);
         apply_congestion(p, now);
     }
     for (int i = 0; i < nexp; i++) disconnect(expired[i], "timeout");
@@ -1357,6 +1476,29 @@ const char *room_api_create_participant(const json_t *params, sbuf_t *out) {
         s->last_seq = (uint16_t)rand32();
         s->last_ts = rand32();
     }
+    json_t *passrcs = json_get(sub, "pairedAudioSsrcs");
+    if (passrcs && passrcs->len == MAX_VSLOTS) {
+        p->paired = true;
+        for (int k = 0; k < MAX_VSLOTS; k++) {
+            slot_t *s = &p->paslot[k];
+            s->ssrc = (uint32_t)json_at(passrcs, (size_t)k)->num;
+            s->last_seq = (uint16_t)rand32();
+            s->last_ts = rand32();
+        }
+    }
+    p->twcc_ext = (uint8_t)json_get_num(params, "twccExtId", 0);
+    if (p->twcc_ext > 14) p->twcc_ext = 0; /* one-byte header extensions only */
+    if (p->twcc_ext) {
+        p->trx = calloc(1, sizeof(*p->trx));
+        p->ttx = malloc(sizeof(*p->ttx));
+        if (!p->trx || !p->ttx) {
+            free(p->trx);
+            free(p->ttx);
+            free(p);
+            return "out of memory";
+        }
+        twcc_tx_init(p->ttx, g_cfg.start_bps);
+    }
     p->sslot.ssrc = (uint32_t)json_get_num(sub, "screenSsrc", 0);
     p->sslot.last_seq = (uint16_t)rand32();
     p->sslot.last_ts = rand32();
@@ -1431,7 +1573,9 @@ const char *room_api_set_presenter(const json_t *params, sbuf_t *out) {
 const char *room_api_get_stats(const json_t *params, sbuf_t *out) {
     uint64_t drops = 0, expired = 0, budget = 0;
     double min_est = 0, min_remb = 0, max_loss = 0;
-    int loss_limited = 0;
+    int loss_limited = 0, delay_limited = 0;
+    uint64_t twcc_feedback = 0;
+    uint64_t now = now_ms();
     for (int i = 0; i < g_nparts; i++) {
         pacer_t *pc = &g_parts[i]->pacer;
         drops += pc->drops_total;
@@ -1441,6 +1585,8 @@ const char *room_api_get_stats(const json_t *params, sbuf_t *out) {
         if (pc->remb_bps > 0 && (min_remb == 0 || pc->remb_bps < min_remb)) min_remb = pc->remb_bps;
         if (pc->last_fraction > max_loss) max_loss = pc->last_fraction;
         if (pc->loss_limited) loss_limited++;
+        if (now < pc->delay_until_ms) delay_limited++;
+        if (g_parts[i]->ttx) twcc_feedback += g_parts[i]->ttx->feedback_count;
     }
     size_t rss = 0;
     uv_resident_set_memory(&rss);
@@ -1448,12 +1594,13 @@ const char *room_api_get_stats(const json_t *params, sbuf_t *out) {
               "{\"rooms\":%d,\"participants\":%d,\"rxPackets\":%llu,\"rxBytes\":%llu,"
               "\"txPackets\":%llu,\"txBytes\":%llu,\"queueDrops\":%llu,\"dropExpired\":%llu,"
               "\"dropBudget\":%llu,\"tlDrops\":%llu,\"estimateKbps\":%.0f,\"rembKbps\":%.0f,"
-              "\"maxLossPct\":%.1f,\"lossLimited\":%d,\"rssBytes\":%zu}",
+              "\"maxLossPct\":%.1f,\"lossLimited\":%d,\"delayLimited\":%d,"
+              "\"twccFeedback\":%llu,\"rssBytes\":%zu}",
               g_nrooms, g_nparts, (unsigned long long)g_net_stats.rx_packets,
               (unsigned long long)g_net_stats.rx_bytes, (unsigned long long)g_net_stats.tx_packets,
               (unsigned long long)g_net_stats.tx_bytes, (unsigned long long)drops,
               (unsigned long long)expired, (unsigned long long)budget,
               (unsigned long long)g_tl_drops, min_est / 1000.0, min_remb / 1000.0, max_loss * 100.0,
-              loss_limited, rss);
+              loss_limited, delay_limited, (unsigned long long)twcc_feedback, rss);
     return NULL;
 }

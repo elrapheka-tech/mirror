@@ -72,7 +72,7 @@ const CELL_W = 640;
 const CELL_H = 360;
 const MAX_W = 1280;
 const MAX_H = 720;
-const ROOM_FPS = 15;
+const ROOM_FPS = 24;
 /** With a screen share, the screen takes this much of the width and cameras share the rest. */
 const STAGE_W = 960;
 

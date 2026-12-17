@@ -38,6 +38,7 @@ import {
   listRecordings,
   recordingDetail,
   RecordingAccessError,
+  requestTranscript,
   serveRecordingFile,
 } from './recordings.ts';
 import { SettingsStore, type SettingsPatch } from './settings.ts';
@@ -323,10 +324,24 @@ async function handleRecordings(req: http.IncomingMessage, res: http.ServerRespo
   const root = config.egress.recordingsDir;
   const parts = url.pathname.split('/').slice(3).map(decodeURIComponent);
   try {
+    const ai = settings.resolvedAi();
     if (req.method === 'GET' && parts.length === 0) {
       sendJson(res, 200, { recordings: await listRecordings(root, me), canDelete: me.role === 'admin' });
     } else if (req.method === 'GET' && parts.length === 1) {
-      sendJson(res, 200, { recording: await recordingDetail(root, parts[0]!, me), canDelete: me.role === 'admin' });
+      sendJson(res, 200, {
+        recording: await recordingDetail(root, parts[0]!, me),
+        canDelete: me.role === 'admin',
+        ai: { transcribe: Boolean(ai.transcribe), notes: Boolean(ai.notes) },
+      });
+    } else if (req.method === 'POST' && parts.length === 2 && parts[1] === 'transcribe') {
+      if (!sameOrigin(req)) {
+        sendJson(res, 403, { error: 'cross-site request refused' });
+        return true;
+      }
+      await requestTranscript(root, parts[0]!, me, { transcribe: Boolean(ai.transcribe), notes: Boolean(ai.notes) });
+      console.log(`[signaling] ${me.email} queued transcription for ${parts[0]}`);
+      transcribeQueue?.kick();
+      sendJson(res, 200, { recording: await recordingDetail(root, parts[0]!, me) });
     } else if ((req.method === 'GET' || req.method === 'HEAD') && parts.length === 3 && parts[1] === 'files') {
       await serveRecordingFile(req, res, root, parts[0]!, parts[2]!, me, url.searchParams.has('download'));
     } else if (req.method === 'DELETE' && parts.length === 1) {
@@ -450,9 +465,33 @@ async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse):
   }
 }
 
+/** CORS for public read-only endpoints used by the browser SDK from another origin. */
+function applyCors(req: http.IncomingMessage, res: http.ServerResponse, url: URL): boolean {
+  if (req.method !== 'GET' && req.method !== 'OPTIONS') return false;
+  const publicGet = url.pathname === '/config' || url.pathname === '/healthz' || /^\/rooms\/[^/]+$/.test(url.pathname);
+  if (!publicGet || config.corsOrigins.length === 0) return false;
+  const origin = req.headers.origin?.replace(/\/+$/, '');
+  if (!origin) return false;
+  const wildcard = config.corsOrigins.includes('*');
+  if (!wildcard && !config.corsOrigins.includes(origin)) return false;
+  res.setHeader('Access-Control-Allow-Origin', wildcard ? '*' : origin);
+  res.setHeader('Vary', 'Origin');
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'content-type',
+      'Access-Control-Max-Age': '600',
+    });
+    res.end();
+    return true;
+  }
+  return false;
+}
+
 async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   try {
+    if (applyCors(req, res, url)) return;
     if (req.method === 'GET' && url.pathname === '/healthz') {
       const live = pool.workers.filter((w) => w.alive).length;
       sendJson(res, live > 0 ? 200 : 503, { ok: live > 0, workers: live });

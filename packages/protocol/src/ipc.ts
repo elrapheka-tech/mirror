@@ -18,6 +18,8 @@ export interface CreateParticipantParams {
   icePwd: string;
   /** sha-256 fingerprint from the client's offer, "AA:BB:..." */
   remoteFingerprint: string;
+  /** Transport-cc header extension id from the offer; 0 turns transport-cc off for this client. */
+  twccExtId: number;
   pub: {
     audioPt: number;
     videoPt: number;
@@ -32,6 +34,8 @@ export interface CreateParticipantParams {
     videoSsrcs: number[];
     /** SSRC the presenter's screen is forwarded on; 0 when the client cannot receive one. */
     screenSsrc: number;
+    /** One audio SSRC per video slot, synced with that slot's video; empty when not offered. */
+    pairedAudioSsrcs: number[];
   };
 }
 
@@ -73,6 +77,10 @@ export interface WorkerStats {
   rembKbps: number;
   maxLossPct: number;
   lossLimited: number;
+  /** Subscribers whose send rate is capped by the transport-cc delay estimate right now. */
+  delayLimited?: number;
+  /** Transport-cc feedback packets received from subscribers, in total. */
+  twccFeedback?: number;
   rssBytes: number;
 }
 

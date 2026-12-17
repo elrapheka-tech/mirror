@@ -15,6 +15,9 @@ static double limit_bps(const pacer_t *p, uint64_t now) {
      * shows the path is actually short, and ignore values that have gone stale. */
     bool fresh = p->remb_bps >= g_cfg.min_bps && p->remb_ms && now - p->remb_ms < REMB_STALE_MS;
     if (fresh && p->loss_limited && p->remb_bps < limit) limit = p->remb_bps;
+    /* A queue building on the path (seen in transport-cc feedback) caps the rate before loss. */
+    if (now < p->delay_until_ms && p->delay_bps >= g_cfg.min_bps && p->delay_bps < limit)
+        limit = p->delay_bps;
     return limit;
 }
 

@@ -44,8 +44,12 @@ export type ServerMessage =
       participantId: string;
       roomId: string;
       sdp: string;
-      /** Offer mids of the receive-only transceivers, in slot order. `screen` carries the shared screen. */
-      slotMids: { video: string[]; audio: string[]; screen: string | null };
+      /**
+       * Offer mids of the receive-only transceivers, in slot order. `screen` carries the shared
+       * screen. `pairedAudio[k]` carries the voice of whoever is in video slot k, synced to it;
+       * it is empty for clients that offered no paired audio sections.
+       */
+      slotMids: { video: string[]; audio: string[]; screen: string | null; pairedAudio: string[] };
       /** False when this client's offer had no screen-share send section. */
       canShareScreen: boolean;
       /** Who is sharing their screen when you join, or null. */

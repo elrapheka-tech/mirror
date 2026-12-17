@@ -224,6 +224,7 @@ export class RoomManager {
     const audioSsrcs = Array.from({ length: AUDIO_SLOTS }, ssrc);
     const videoSsrcs = Array.from({ length: VIDEO_SLOTS }, ssrc);
     const screenSsrc = plan.recvScreen ? ssrc() : 0;
+    const pairedAudioSsrcs = plan.pairedAudio.map(() => ssrc());
 
     await room.worker.request('createParticipant', {
       roomId: room.id,
@@ -231,13 +232,14 @@ export class RoomManager {
       iceUfrag,
       icePwd,
       remoteFingerprint: plan.remoteFingerprint,
+      twccExtId: plan.twccExtId,
       pub: {
         audioPt: claims.canPublish ? plan.audioPt : 0,
         videoPt: claims.canPublish ? plan.pubVideoPt : 0,
         audioLevelExtId: plan.audioLevelExtId,
         screenSsrc: claims.canPublish && plan.pubScreen ? plan.pubScreen.ssrc : 0,
       },
-      sub: { audioPt: plan.audioPt, videoPt: plan.subVideoPt, audioSsrcs, videoSsrcs, screenSsrc },
+      sub: { audioPt: plan.audioPt, videoPt: plan.subVideoPt, audioSsrcs, videoSsrcs, screenSsrc, pairedAudioSsrcs },
     });
 
     const answer = buildAnswer({
@@ -251,6 +253,7 @@ export class RoomManager {
       audioSsrcs,
       videoSsrcs,
       screenSsrc,
+      pairedAudioSsrcs,
     });
 
     const participant: Participant = {
@@ -282,6 +285,7 @@ export class RoomManager {
         video: plan.recvVideo.map((m) => m.mid),
         audio: plan.recvAudio.map((m) => m.mid),
         screen: plan.recvScreen?.mid ?? null,
+        pairedAudio: plan.pairedAudio.map((m) => m.mid),
       },
       canShareScreen: participant.canShare,
       presenter: room.presenter,

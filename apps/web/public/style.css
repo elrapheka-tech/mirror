@@ -1971,6 +1971,11 @@ select.input {
   font-size: 22px;
   letter-spacing: -0.01em;
 }
+.rd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .btn-danger-ghost {
   color: var(--danger-text);
 }

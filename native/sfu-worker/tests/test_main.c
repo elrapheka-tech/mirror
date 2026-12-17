@@ -7,6 +7,7 @@
 #include "recorder.h"
 #include "rtp.h"
 #include "stun.h"
+#include "twcc.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -194,8 +195,74 @@ static void test_pacer(void) {
     pacer_free(&p);
 }
 
+/* Feedback round trip: arrivals in, statuses and arrival spacing back out, across a sequence
+ * wrap and a lost packet. */
+static void test_twcc_feedback(void) {
+    static twcc_rx_t rx;
+    memset(&rx, 0, sizeof(rx));
+    int64_t t0 = 5000000;
+    for (int i = 0; i < 10; i++) {
+        uint16_t seq = (uint16_t)(65530 + i); /* wraps after 65535 */
+        if (i == 4) continue;                 /* lost */
+        int64_t gap = i == 7 ? 100000 : 3000; /* one large (2-byte) delta */
+        t0 += gap;
+        twcc_rx_on_packet(&rx, seq, t0);
+    }
+    uint8_t fb[1500];
+    size_t n = twcc_rx_build_feedback(&rx, fb, sizeof(fb), 1, 2);
+    CHECK(n > 20 && n % 4 == 0);
+    CHECK(rtp_is_rtcp(fb, n) && (fb[0] & 0x1F) == 15 && fb[1] == RTCP_RTPFB);
+    twcc_result_t r[64];
+    int count = twcc_parse_feedback(fb, n, r, 64);
+    CHECK(count == 10);
+    CHECK(r[0].seq == 65530 && r[9].seq == 3);
+    CHECK(!r[4].received && r[3].received && r[5].received);
+    /* Spacing survives to the 250 us quantum: 3 ms, then the 100 ms gap before packet 7. */
+    CHECK(llabs((r[1].arrival_us - r[0].arrival_us) - 3000) <= 250);
+    CHECK(llabs((r[7].arrival_us - r[6].arrival_us) - 100000) <= 250);
+    /* Everything was reported; nothing new until more arrives. */
+    CHECK(twcc_rx_build_feedback(&rx, fb, sizeof(fb), 1, 2) == 0);
+    fb[14] = 0xFF; /* claims more statuses than the packet holds */
+    CHECK(twcc_parse_feedback(fb, n, r, 64) < 0);
+}
+
+/* Steady delay lets the estimate grow; a queue that keeps building trips overuse and puts a
+ * limit below the rate that was flowing. */
+static void test_twcc_estimator(void) {
+    static twcc_tx_t tx;
+    static twcc_rx_t rx;
+    twcc_tx_init(&tx, 1000000);
+    memset(&rx, 0, sizeof(rx));
+    int64_t now = 1000000, queue = 0;
+    uint8_t fb[1500];
+    double steady = 0;
+    for (int ms = 0; ms < 6000; ms += 10) {
+        /* 1 Mbps: one 1250-byte packet every 10 ms. After 3 s each packet waits 2 ms longer. */
+        if (ms >= 3000) queue += 2000;
+        uint16_t seq = twcc_tx_on_send(&tx, 1250, now);
+        twcc_rx_on_packet(&rx, seq, now + 20000 + queue);
+        now += 10000;
+        if (ms % 100 == 90) {
+            size_t n = twcc_rx_build_feedback(&rx, fb, sizeof(fb), 1, 2);
+            if (n) twcc_tx_on_feedback(&tx, fb, n, now + 20000 + queue, 150000, 8000000);
+        }
+        if (ms == 2990) {
+            steady = tx.estimate_bps;
+            CHECK(tx.usage != TWCC_OVERUSE);
+            CHECK(twcc_tx_limit_bps(&tx, now) == 0); /* no queuing seen: no limit */
+        }
+    }
+    CHECK(steady > 0);
+    CHECK(tx.feedback_count > 50);
+    CHECK(tx.last_decrease_us > 0);
+    double limit = twcc_tx_limit_bps(&tx, now);
+    CHECK(limit > 0 && limit < 1000000);
+}
+
 int main(void) {
     test_json();
+    test_twcc_feedback();
+    test_twcc_estimator();
     test_stun_roundtrip();
     test_crc32();
     test_vp8();

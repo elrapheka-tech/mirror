@@ -205,8 +205,10 @@ function renderMarkdown(container, markdown) {
 // ---------- one recording ----------
 
 let current = null;
+let aiAvailable = { transcribe: false, notes: false };
 let lines = [];
 let activeLine = -1;
+let pollTimer = 0;
 
 function selectTab(name) {
   for (const tab of ['notes', 'transcript', 'people']) {
@@ -273,11 +275,13 @@ function renderLines() {
   if (!lines.length) {
     const msg =
       current.transcript === 'pending'
-        ? 'The transcript is being made. Check back in a few minutes.'
+        ? 'The transcript is being made. This page updates when it is ready.'
         : current.transcript === 'failed'
-          ? 'Transcription failed for this recording.'
+          ? 'Transcription failed for this recording. Use Try again above.'
           : current.transcript === 'off'
-            ? 'This meeting was recorded without transcription. An admin can turn it on under Settings > Server.'
+            ? aiAvailable.transcribe
+              ? 'This recording has not been transcribed. Use Transcribe above.'
+              : 'This meeting was recorded without transcription. An admin can turn it on under Settings > Server.'
             : 'Nobody spoke while this recording ran.';
     ol.append(el('li', 'rd-line-empty', msg));
     return;
@@ -368,9 +372,52 @@ function renderPeople(r) {
   }
 }
 
-async function loadRecording(id) {
-  current = null;
-  lines = [];
+/** What the Transcribe button would do, or null when there is nothing to do. */
+function transcribeAction(r) {
+  if (!aiAvailable.transcribe || r.status === 'uploading' || r.status === 'uploaded') return null;
+  if (r.transcript === 'pending' || r.notes === 'pending') return null;
+  if (!r.people.some((p) => p.file)) return null;
+  if (r.transcript === 'failed') return 'Try transcribing again';
+  if (r.transcript !== 'ready') return aiAvailable.notes ? 'Transcribe and write notes' : 'Transcribe';
+  if (aiAvailable.notes && r.notes !== 'ready') return r.notes === 'failed' ? 'Try writing notes again' : 'Write AI notes';
+  return null;
+}
+
+function renderTranscribe() {
+  const action = current ? transcribeAction(current) : null;
+  $('#rd-transcribe').hidden = !action;
+  $('#rd-transcribe').disabled = false;
+  if (action) $('#rd-transcribe-label').textContent = action;
+}
+
+/** While AI work runs, refresh quietly until it is done. */
+function pollWhilePending(id) {
+  clearTimeout(pollTimer);
+  if (!current || (current.transcript !== 'pending' && current.notes !== 'pending')) return;
+  pollTimer = setTimeout(async () => {
+    if (current?.id !== id || $('#view-recording').hidden) return;
+    await loadRecording(id, true);
+  }, 10_000);
+}
+
+async function loadRecording(id, quiet = false) {
+  if (!quiet) {
+    current = null;
+    lines = [];
+  }
+  clearTimeout(pollTimer);
+  if (quiet) {
+    try {
+      const data = await api('GET', `/api/recordings/${encodeURIComponent(id)}`);
+      const r = data.recording;
+      const changed = r.transcript !== current?.transcript || r.notes !== current?.notes;
+      if (changed) return showRecording(data, true);
+      pollWhilePending(id);
+    } catch {
+      pollWhilePending(id);
+    }
+    return;
+  }
   $('#rd-error').textContent = '';
   $('#rd-body').hidden = true;
   $('#rd-delete').hidden = true;
@@ -385,8 +432,14 @@ async function loadRecording(id) {
     $('#rd-error').textContent = err.message;
     return;
   }
+  showRecording(data, false);
+}
+
+/** Renders a recording. `refresh` keeps the player where it is (an AI step just finished). */
+function showRecording(data, refresh) {
   const r = data.recording;
   current = r;
+  aiAvailable = data.ai ?? aiAvailable;
   lines = r.transcriptLines ?? [];
   document.title = `${r.roomId} · Recording · Mirror`;
   $('#rd-title').textContent = r.roomId;
@@ -395,10 +448,12 @@ async function loadRecording(id) {
   $('#rd-body').hidden = false;
 
   const select = $('#rd-source');
-  select.textContent = '';
-  sources(r).forEach((s, i) => select.add(new Option(s.label, String(i))));
-  select.parentElement.hidden = select.options.length < 2;
-  playSource(0);
+  if (!refresh) {
+    select.textContent = '';
+    sources(r).forEach((s, i) => select.add(new Option(s.label, String(i))));
+    select.parentElement.hidden = select.options.length < 2;
+    playSource(0);
+  }
   const note = $('#rd-player-note');
   note.hidden = Boolean(r.roomFile) || !select.options.length;
   note.textContent = 'The video of everyone together is still being made; it is built while no meeting is live. Until then, you can watch each person on their own.';
@@ -407,24 +462,42 @@ async function loadRecording(id) {
     // The file opens with the meeting code and attendees, which the page header already shows.
     renderMarkdown($('#rd-notes'), r.notes.replace(/^# .*\n+[^\n]*\n+/, ''));
   } else {
+    const action = transcribeAction(r);
     const msg =
-      r.transcript === 'off'
-        ? 'This meeting was recorded without AI notes. An admin can turn them on under Settings > Server.'
-        : r.notes === 'pending' || r.transcript === 'pending'
-          ? 'Notes are written after the transcript is ready. Check back in a few minutes.'
+      r.notes === 'pending' || r.transcript === 'pending'
+        ? 'Notes are written after the transcript is ready. This page updates when they are.'
+        : action
+          ? `No AI notes yet. Use “${action}” above.`
           : r.notes === 'failed'
             ? 'Writing notes failed for this recording.'
             : 'No AI notes for this recording. An admin can choose a notes provider under Settings > Server.';
     $('#rd-notes').textContent = '';
     $('#rd-notes').append(el('p', 'rd-line-empty', msg));
   }
-  $('#rd-find').value = '';
+  if (!refresh) $('#rd-find').value = '';
   renderLines();
   renderFiles(r);
   renderPeople(r);
-  selectTab(r.notes ? 'notes' : 'transcript');
-  if (r.errors.length) $('#rd-error').textContent = `Some processing failed: ${r.errors.join('; ')}`;
+  if (!refresh) selectTab(r.notes ? 'notes' : 'transcript');
+  $('#rd-error').textContent = r.errors.length ? `Some processing failed: ${r.errors.join('; ')}` : '';
+  renderTranscribe();
+  pollWhilePending(r.id);
 }
+
+$('#rd-transcribe').onclick = async () => {
+  if (!current) return;
+  const button = $('#rd-transcribe');
+  button.disabled = true;
+  $('#rd-error').textContent = '';
+  try {
+    const data = await api('POST', `/api/recordings/${encodeURIComponent(current.id)}/transcribe`);
+    showRecording({ ...data, canDelete: !$('#rd-delete').hidden, ai: aiAvailable }, true);
+    selectTab('transcript');
+  } catch (err) {
+    button.disabled = false;
+    $('#rd-error').textContent = err.message;
+  }
+};
 
 $('#rd-source').addEventListener('change', () => {
   const video = $('#rd-video');

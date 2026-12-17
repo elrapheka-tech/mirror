@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Offer parsing and answer generation. The client always offers the same layout:
 //   1 audio sendonly (mic), 1 video sendonly (camera), optionally 1 video sendonly (screen),
-//   AUDIO_SLOTS audio recvonly, VIDEO_SLOTS video recvonly, optionally 1 video recvonly (screen).
+//   AUDIO_SLOTS audio recvonly, VIDEO_SLOTS video recvonly, optionally 1 video recvonly (screen),
+//   optionally VIDEO_SLOTS audio recvonly (paired audio, one per video slot).
 // The screen sections are there from the start, idle until someone shares, so sharing never
-// needs a renegotiation.
+// needs a renegotiation. Paired audio shares a media stream with its video slot, which is what
+// lets the browser sync a person's voice to their picture. See docs/PROTOCOL.md.
 // The server answers as ICE-lite + DTLS passive, accepting one codec per kind.
 import { AUDIO_SLOTS, VIDEO_SLOTS, type VideoCodec } from '@mirror/protocol';
 
 export const AUDIO_LEVEL_URI = 'urn:ietf:params:rtp-hdrext:ssrc-audio-level';
+export const TWCC_URI = 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
 
 export interface Payload {
   pt: number;
@@ -42,6 +45,10 @@ export interface SessionPlan {
   recvVideo: MediaSection[];
   /** Present when the client can show a shared screen. */
   recvScreen: MediaSection | null;
+  /** One audio section per video slot, in slot order; empty when the client offered none. */
+  pairedAudio: MediaSection[];
+  /** Transport-cc header extension id, or 0 when the client did not offer transport-cc. */
+  twccExtId: number;
   audioPt: number;
   videoCodec: VideoCodec;
   pubVideoPt: number;
@@ -148,7 +155,10 @@ export function planSession(offer: ParsedOffer, videoCodec: VideoCodec): Session
   const pubAudio = offer.media.find((m) => m.kind === 'audio' && m.direction === 'sendonly');
   const pubVideos = offer.media.filter((m) => m.kind === 'video' && m.direction === 'sendonly');
   const pubVideo = pubVideos[0];
-  const recvAudio = offer.media.filter((m) => m.kind === 'audio' && m.direction === 'recvonly');
+  const recvAudios = offer.media.filter((m) => m.kind === 'audio' && m.direction === 'recvonly');
+  // Clients from before paired audio offer only the shared audio slots.
+  const pairedAudio = recvAudios.length === AUDIO_SLOTS + VIDEO_SLOTS ? recvAudios.slice(AUDIO_SLOTS) : [];
+  const recvAudio = recvAudios.slice(0, AUDIO_SLOTS);
   const recvVideos = offer.media.filter((m) => m.kind === 'video' && m.direction === 'recvonly');
   if (!pubAudio || !pubVideo) {
     throw new SdpError('bad_request', 'offer needs one sendonly audio and one sendonly video section');
@@ -157,7 +167,11 @@ export function planSession(offer: ParsedOffer, videoCodec: VideoCodec): Session
   const recvScreen = recvVideos.length === VIDEO_SLOTS + 1 ? recvVideos[VIDEO_SLOTS]! : null;
   const recvVideo = recvVideos.slice(0, VIDEO_SLOTS);
   const screenSection = pubVideos[1] ?? null;
-  if (pubVideos.length > 2 || recvAudio.length !== AUDIO_SLOTS || recvVideos.length - (recvScreen ? 1 : 0) !== VIDEO_SLOTS) {
+  if (
+    pubVideos.length > 2 ||
+    recvAudios.length - pairedAudio.length !== AUDIO_SLOTS ||
+    recvVideos.length - (recvScreen ? 1 : 0) !== VIDEO_SLOTS
+  ) {
     throw new SdpError(
       'bad_request',
       `offer needs ${AUDIO_SLOTS} recvonly audio and ${VIDEO_SLOTS} recvonly video sections`,
@@ -166,7 +180,7 @@ export function planSession(offer: ParsedOffer, videoCodec: VideoCodec): Session
   if (offer.media.some((m) => !m.mid)) throw new SdpError('bad_request', 'every section needs a mid');
 
   const opus = findPayload(pubAudio, 'opus');
-  if (!opus || recvAudio.some((m) => findPayload(m, 'opus')?.pt !== opus.pt)) {
+  if (!opus || [...recvAudio, ...pairedAudio].some((m) => findPayload(m, 'opus')?.pt !== opus.pt)) {
     throw new SdpError('codec_unsupported', 'opus must be offered with one payload type');
   }
   const pubVideoPayload = findPayload(pubVideo, videoCodec);
@@ -193,6 +207,9 @@ export function planSession(offer: ParsedOffer, videoCodec: VideoCodec): Session
     recvAudio,
     recvVideo,
     recvScreen,
+    pairedAudio,
+    // Bundled sections share one id per extension; take it from the camera section.
+    twccExtId: pubVideo.extmaps.find((e) => e.uri === TWCC_URI)?.id ?? 0,
     audioPt: opus.pt,
     videoCodec,
     pubVideoPt: pubVideoPayload.pt,
@@ -213,6 +230,7 @@ export interface AnswerParams {
   audioSsrcs: number[];
   videoSsrcs: number[];
   screenSsrc: number;
+  pairedAudioSsrcs: number[];
 }
 
 /** A send section we cannot use (a screen whose SSRC was not announced) is refused with port 0. */
@@ -244,6 +262,8 @@ export function buildAnswer(a: AnswerParams): string {
         ? plan.pubVideoPt
         : plan.subVideoPt;
     const unused = refused(plan, section);
+    // Transport-cc only where the client offered it for this section.
+    const twcc = plan.twccExtId > 0 && section.extmaps.some((e) => e.uri === TWCC_URI && e.id === plan.twccExtId);
     const payload = section.payloads.find((p) => p.pt === pt) ?? section.payloads[0]!;
     out.push(
       `m=${section.kind} ${unused ? 0 : 9} UDP/TLS/RTP/SAVPF ${unused ? payload.pt : pt}`,
@@ -267,20 +287,39 @@ export function buildAnswer(a: AnswerParams): string {
       if (section === plan.pubAudio && plan.audioLevelExtId) {
         out.push(`a=extmap:${plan.audioLevelExtId} ${AUDIO_LEVEL_URI}`);
       }
+      if (twcc) out.push(`a=rtcp-fb:${pt} transport-cc`);
     } else {
       out.push(`a=rtpmap:${pt} ${plan.videoCodec.toUpperCase()}/90000`);
       if (payload.fmtp) out.push(`a=fmtp:${pt} ${payload.fmtp}`);
       for (const fb of ['nack', 'nack pli', 'ccm fir', 'goog-remb']) out.push(`a=rtcp-fb:${pt} ${fb}`);
+      if (twcc) out.push(`a=rtcp-fb:${pt} transport-cc`);
     }
+    if (twcc) out.push(`a=extmap:${plan.twccExtId} ${TWCC_URI}`);
 
     if (!publishing) {
       const screen = section === plan.recvScreen;
-      const index = isAudio ? plan.recvAudio.indexOf(section) : plan.recvVideo.indexOf(section);
-      const ssrc = screen ? a.screenSsrc : isAudio ? a.audioSsrcs[index]! : a.videoSsrcs[index]!;
-      const stream = screen ? 'mirror-screen' : `mirror-${isAudio ? 'a' : 'v'}${index}`;
-      out.push(`a=msid:${stream} ${stream}-track`);
+      const paired = plan.pairedAudio.indexOf(section);
+      let ssrc: number;
+      let stream: string;
+      let track: string;
+      if (screen) {
+        ssrc = a.screenSsrc;
+        stream = 'mirror-screen';
+        track = `${stream}-track`;
+      } else if (paired >= 0) {
+        // Same stream as video slot `paired`: the browser syncs the two.
+        ssrc = a.pairedAudioSsrcs[paired]!;
+        stream = `mirror-v${paired}`;
+        track = `mirror-pa${paired}-track`;
+      } else {
+        const index = isAudio ? plan.recvAudio.indexOf(section) : plan.recvVideo.indexOf(section);
+        ssrc = isAudio ? a.audioSsrcs[index]! : a.videoSsrcs[index]!;
+        stream = `mirror-${isAudio ? 'a' : 'v'}${index}`;
+        track = `${stream}-track`;
+      }
+      out.push(`a=msid:${stream} ${track}`);
       out.push(`a=ssrc:${ssrc} cname:mirror`);
-      out.push(`a=ssrc:${ssrc} msid:${stream} ${stream}-track`);
+      out.push(`a=ssrc:${ssrc} msid:${stream} ${track}`);
     }
     out.push(`a=candidate:1 1 udp 2130706431 ${a.ip} ${a.port} typ host`, 'a=end-of-candidates');
   }

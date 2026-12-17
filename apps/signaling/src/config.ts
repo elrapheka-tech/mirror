@@ -19,6 +19,8 @@ export interface SignalingConfig {
   jwtSecret: string;
   jwtSecretIsDefault: boolean;
   iceServers: unknown[];
+  /** Browser origins allowed to read public GET endpoints (/config, /rooms/:id). Empty = no CORS. */
+  corsOrigins: string[];
 
   workerBinary: string;
   workerCount: number;
@@ -116,6 +118,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     jwtSecret,
     jwtSecretIsDefault: jwtSecret === DEV_SECRET,
     iceServers,
+    corsOrigins: str(env, 'CORS_ORIGINS', '')
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
 
     workerBinary: path.resolve(repoRoot, str(env, 'WORKER_BINARY', 'build/native/sfu-worker')),
     workerCount: Math.max(1, num(env, 'WORKER_COUNT', Math.max(1, os.availableParallelism() - 1))),
@@ -129,7 +135,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     roomEmptyTimeoutMs: num(env, 'ROOM_EMPTY_TIMEOUT_SEC', 10) * 1000,
 
     capacityMbps: num(env, 'CAPACITY_MBPS', 900),
-    videoTileKbps: num(env, 'VIDEO_TILE_KBPS', 80),
+    // Tiles now carry every frame (24 fps), not two thirds of them.
+    videoTileKbps: num(env, 'VIDEO_TILE_KBPS', 120),
     audioKbps: num(env, 'AUDIO_KBPS', 40),
     avgSpeakers: num(env, 'AVG_SPEAKERS', 1.5),
 

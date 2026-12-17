@@ -10,7 +10,7 @@ import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import type http from 'node:http';
 import path from 'node:path';
 
-import { readManifest, type Manifest, type ManifestFile } from '@mirror/egress';
+import { readManifest, updateManifest, type Manifest, type ManifestFile } from '@mirror/egress';
 
 import type { PublicUser } from './accounts.ts';
 
@@ -186,6 +186,42 @@ export async function serveRecordingFile(
   res.writeHead(200, { ...headers, 'content-length': String(size) });
   if (req.method === 'HEAD') return void res.end();
   createReadStream(file).pipe(res);
+}
+
+/**
+ * Queues the AI steps a recording is missing: a transcript (when it has none, or it failed) and
+ * notes (when a notes provider is set). Used for recordings made before AI was turned on.
+ */
+export async function requestTranscript(
+  root: string,
+  id: string,
+  user: PublicUser,
+  ai: { transcribe: boolean; notes: boolean },
+): Promise<Manifest> {
+  const { dir, manifest } = await open(root, id, user);
+  if (!ai.transcribe) {
+    throw new RecordingAccessError('Transcription is off on this server. An admin can turn it on under Settings > Server.', 409);
+  }
+  if (manifest.status === 'uploading' || manifest.status === 'uploaded') {
+    throw new RecordingAccessError('This recording was moved to storage and is no longer on the server.', 410);
+  }
+  if (!manifest.files.some((f) => f.kind === 'person' && f.hasAudio !== false)) {
+    throw new RecordingAccessError('This recording has no audio to transcribe.', 409);
+  }
+  const current = manifest.ai;
+  const transcript = current?.transcript === 'ready' ? 'ready' : 'pending';
+  const notes = ai.notes ? (current?.notes === 'ready' ? 'ready' : 'pending') : (current?.notes ?? 'off');
+  if (transcript === 'ready' && notes !== 'pending') {
+    throw new RecordingAccessError('This recording already has a transcript.', 409);
+  }
+  if (current?.transcript === 'pending' || (current?.notes === 'pending' && transcript === 'ready')) {
+    throw new RecordingAccessError('This recording is already being transcribed.', 409);
+  }
+  return updateManifest(dir, (m) => ({
+    ...m,
+    // Earlier AI errors are cleared so the page shows only what happens on this try.
+    ai: { transcript, notes, provider: m.ai?.provider, errors: [] },
+  }));
 }
 
 /** Deletes a recording. Refused while its room file or transcript is still being made. */

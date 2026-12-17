@@ -5,10 +5,12 @@
 const AUDIO_SLOTS = 5;
 const VIDEO_SLOTS = 10;
 const AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+/** Cameras run at 24 fps in two temporal layers (12 + 12), so a struggling viewer can get 12. */
+const CAMERA_FPS = 24;
 const VIDEO_CONSTRAINTS = {
   width: { ideal: 1280 },
   height: { ideal: 720 },
-  frameRate: { ideal: 30, max: 30 },
+  frameRate: { ideal: CAMERA_FPS, max: CAMERA_FPS },
 };
 const DEVICE_KEYS = { audioinput: 'mirrorMic', videoinput: 'mirrorCam', audiooutput: 'mirrorSpeaker' };
 const DEVICE_NAMES = { audioinput: 'Microphone', videoinput: 'Camera', audiooutput: 'Speaker' };
@@ -797,7 +799,7 @@ async function applyVideoQuality() {
     await track.applyConstraints({
       width: { ideal: tier.width },
       height: { ideal: tier.height },
-      frameRate: { ideal: 30, max: 30 },
+      frameRate: { ideal: CAMERA_FPS, max: CAMERA_FPS },
     });
   } catch (err) {
     console.warn('camera constraints', err);
@@ -806,7 +808,7 @@ async function applyVideoQuality() {
     const params = sender.getParameters();
     if (!params.encodings.length) params.encodings = [{}];
     params.encodings[0].maxBitrate = tier.bitrate;
-    params.encodings[0].maxFramerate = 30;
+    params.encodings[0].maxFramerate = CAMERA_FPS;
     params.degradationPreference = 'maintain-resolution';
     await sender.setParameters(params);
   } catch (err) {
@@ -883,17 +885,17 @@ async function connect(token, iceServers) {
   state.audioSender = audioTx.sender;
   let videoTx;
   try {
-    // L1T3: three temporal layers so the server can drop to 15 or 7.5 fps per viewer.
+    // L1T2: two temporal layers, so the server can drop a struggling viewer to 12 fps.
     videoTx = pc.addTransceiver(videoTrack, {
       direction: 'sendonly',
       streams: [state.localStream],
-      sendEncodings: [{ maxBitrate: 1_200_000, maxFramerate: 30, scalabilityMode: 'L1T3' }],
+      sendEncodings: [{ maxBitrate: 1_200_000, maxFramerate: CAMERA_FPS, scalabilityMode: 'L1T2' }],
     });
   } catch {
     videoTx = pc.addTransceiver(videoTrack, {
       direction: 'sendonly',
       streams: [state.localStream],
-      sendEncodings: [{ maxBitrate: 1_200_000, maxFramerate: 30 }],
+      sendEncodings: [{ maxBitrate: 1_200_000, maxFramerate: CAMERA_FPS }],
     });
   }
   state.videoSender = videoTx.sender;
@@ -916,6 +918,9 @@ async function connect(token, iceServers) {
   }
   // After the tiles: the server treats the last receive video section as the shared screen.
   preferCodecs(pc.addTransceiver('video', { direction: 'recvonly' }));
+  // Last: one audio receiver per video slot. The server puts each tile's voice in the same
+  // media stream as its video, so the browser keeps them in sync.
+  for (let i = 0; i < VIDEO_SLOTS; i++) pc.addTransceiver('audio', { direction: 'recvonly' });
 
   const onIce = () => {
     const ice = pc.iceConnectionState;
@@ -1002,7 +1007,7 @@ async function onJoined(msg) {
   const sink = $('#audio-sink');
   sink.textContent = '';
   const speaker = readStore(DEVICE_KEYS.audiooutput);
-  msg.slotMids.audio.forEach((mid) => {
+  [...msg.slotMids.audio, ...(msg.slotMids.pairedAudio ?? [])].forEach((mid) => {
     const t = byMid.get(mid);
     if (!t) return;
     const audio = document.createElement('audio');
@@ -1905,6 +1910,19 @@ window.mirrorDebug = {
   },
   get connectionState() {
     return state.pc?.connectionState ?? 'none';
+  },
+  get remoteSdp() {
+    return state.pc?.remoteDescription?.sdp ?? '';
+  },
+  /** Sender reports received per incoming stream (A/V sync needs them on both kinds). */
+  async senderReports() {
+    if (!state.pc) return [];
+    const report = await state.pc.getStats();
+    const out = [];
+    report.forEach((s) => {
+      if (s.type === 'remote-outbound-rtp') out.push({ kind: s.kind, ssrc: s.ssrc, reports: s.reportsSent ?? 0 });
+    });
+    return out;
   },
   get iceState() {
     return state.pc?.iceConnectionState ?? 'none';
