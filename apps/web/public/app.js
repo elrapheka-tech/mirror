@@ -71,6 +71,10 @@ function freshCallState() {
     pins: [],
     page: 0,
     videoSlots: Array(VIDEO_SLOTS).fill(null),
+    /** Slots the server paused because this connection cannot carry them; see renderTiles. */
+    pausedSlots: Array(VIDEO_SLOTS).fill(false),
+    /** Extra receive buffering in ms while the connection is poor, or null for the default. */
+    jitterTarget: null,
     audioSlots: Array(AUDIO_SLOTS).fill(null),
     videoTransceivers: [],
     audioTransceivers: [],
@@ -450,6 +454,10 @@ function buildTiles() {
     const name = document.createElement('span');
     name.className = 'name';
     label.append(muted, name);
+    const note = document.createElement('span');
+    note.className = 'tile-note';
+    note.hidden = true;
+    note.textContent = 'Paused · weak connection';
     const pin = document.createElement('button');
     pin.type = 'button';
     pin.className = 'tile-pin';
@@ -458,9 +466,9 @@ function buildTiles() {
       const id = state.videoSlots[i];
       if (id) togglePin(id);
     };
-    tile.append(video, avatar, hand, reaction, label, pin);
+    tile.append(video, avatar, hand, reaction, label, note, pin);
     grid.insertBefore(tile, self);
-    state.tiles.push({ tile, video, avatar, hand, reaction, muted, name, pin });
+    state.tiles.push({ tile, video, avatar, hand, reaction, muted, name, pin, note });
   }
 }
 
@@ -494,7 +502,10 @@ function renderTiles() {
     t.muted.style.display = presence.micOn ? 'none' : '';
     t.tile.classList.toggle('speaking', state.speakers.has(id));
     t.tile.classList.toggle('featured', id === featured);
-    const live = showingVideo(id, t.video);
+    // A paused slot keeps its last frame in the video element; show the person instead.
+    const paused = state.pausedSlots[i] === true;
+    const live = !paused && showingVideo(id, t.video);
+    t.note.hidden = !paused || !presence.cameraOn;
     t.tile.classList.toggle('camera-off', !live);
     paintAvatar(t.avatar, id, !live);
     t.hand.hidden = !presence.handRaised;
@@ -1176,6 +1187,7 @@ function onMessage(msg) {
     case 'slots':
       state.videoSlots = msg.video;
       state.audioSlots = msg.audio;
+      state.pausedSlots = msg.paused ?? Array(VIDEO_SLOTS).fill(false);
       renderTiles();
       break;
     case 'speakers': {
@@ -1271,6 +1283,28 @@ async function sampleQuality() {
   el.title = label;
   const camera = state.localStream?.getVideoTracks()[0];
   if (camera?.enabled) void adaptSpatialLayers(framesEncoded);
+  adaptJitterBuffer(level);
+}
+
+/**
+ * On a poor connection, let the browser hold incoming media a little longer before playing it,
+ * so late packets and retransmissions arrive in time instead of the picture stalling and then
+ * jumping. Audio and video get the same target, which keeps them in sync. Good connections go
+ * back to the browser's own minimal delay.
+ */
+function adaptJitterBuffer(level) {
+  const target = level > 0 && level <= 2 ? 250 : null;
+  if (target === state.jitterTarget || !state.pc) return;
+  state.jitterTarget = target;
+  for (const receiver of state.pc.getReceivers()) {
+    if ('jitterBufferTarget' in receiver) {
+      try {
+        receiver.jitterBufferTarget = target;
+      } catch {
+        /* older browsers: keep their default */
+      }
+    }
+  }
 }
 
 // ---------- local media ----------
@@ -2037,6 +2071,10 @@ window.mirrorDebug = {
           fps: s.framesPerSecond ?? 0,
           width: s.frameWidth ?? 0,
           height: s.frameHeight ?? 0,
+          freezes: s.freezeCount ?? 0,
+          frozenMs: Math.round((s.totalFreezesDuration ?? 0) * 1000),
+          pauses: s.pauseCount ?? 0,
+          pausedMs: Math.round((s.totalPausesDuration ?? 0) * 1000),
         });
       }
     });

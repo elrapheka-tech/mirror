@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Signaling server: HTTP API, WebSocket signaling, static web client, worker supervision.
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
@@ -64,6 +64,28 @@ function signingSecret(): string {
   return secret;
 }
 const jwtSecret = signingSecret();
+
+/**
+ * The secret TURN credentials are signed with. Without TURN_SECRET, one is made on first start
+ * and kept in the data volume, where the turn container reads it: a working relay with nothing
+ * to configure, and no well-known default anyone could mint credentials with.
+ */
+function turnSecret(): string {
+  if (!config.turn) return '';
+  if (config.turn.secret) return config.turn.secret;
+  try {
+    const saved = readFileSync(config.turn.secretFile, 'utf8').trim();
+    if (saved.length >= 32) return saved;
+  } catch {
+    /* first start */
+  }
+  const secret = randomBytes(32).toString('hex');
+  mkdirSync(path.dirname(config.turn.secretFile), { recursive: true });
+  // Readable by the turn container's user; only containers mounting the data volume see it.
+  writeFileSync(config.turn.secretFile, `${secret}\n`, { mode: 0o644 });
+  return secret;
+}
+const turnKey = turnSecret();
 const accounts = new AccountStore(config.accountsFile, jwtSecret);
 function envProvider<T extends { provider: string; apiKey: string; baseUrl?: string }>(
   name: string,
@@ -208,6 +230,19 @@ function isMember(req: http.IncomingMessage): boolean {
 /** Admins are signed-in admins, or scripts holding ADMIN_API_KEY. */
 function isAdmin(req: http.IncomingMessage): boolean {
   return currentUser(req)?.role === 'admin' || bearerIs(req, config.adminApiKey);
+}
+
+/**
+ * TURN credentials for one browser, valid TURN_TTL_SEC: the TURN REST API scheme coturn checks
+ * with use-auth-secret. The username carries the expiry; the password is its HMAC under the
+ * secret both servers share, so no long-lived password ever reaches a browser.
+ */
+function turnServers(): unknown[] {
+  if (!config.turn) return [];
+  const expires = Math.floor(Date.now() / 1000) + config.turn.ttlSec;
+  const username = `${expires}:mirror`;
+  const credential = createHmac('sha1', turnKey).update(username).digest('base64');
+  return [{ urls: config.turn.urls, username, credential }];
 }
 
 /** Meetings a member opened recently; guests may join these even while nobody is in them yet. */
@@ -498,7 +533,8 @@ async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): 
       return;
     }
     if (req.method === 'GET' && url.pathname === '/config') {
-      sendJson(res, 200, { iceServers: config.iceServers });
+      res.setHeader('cache-control', 'no-store'); // TURN credentials expire
+      sendJson(res, 200, { iceServers: [...config.iceServers, ...turnServers()] });
       return;
     }
     if (await handleAuth(req, res, url)) return;
@@ -717,6 +753,8 @@ async function main(): Promise<void> {
   } else {
     console.log(`[signaling] ${accounts.users().length} account(s)`);
   }
+  if (config.turn) console.log(`[signaling] TURN relay: ${config.turn.urls.join(', ')}`);
+  else console.log('[signaling] TURN_SECRET is not set; no TURN relay (networks that block UDP cannot join)');
   await settings.load();
   console.log(`[signaling] recording ${settings.get().recordingEnabled ? 'allowed' : 'turned off'}; participants start it`);
 

@@ -63,7 +63,11 @@ export type ServerMessage =
     }
   | { type: 'participantJoined'; participant: ParticipantInfo }
   | { type: 'participantLeft'; id: string }
-  | { type: 'slots'; video: (string | null)[]; audio: (string | null)[] }
+  /**
+   * Who is on each slot. `paused[k]` is true while video slot k carries no video because this
+   * connection cannot fit even its smallest layer: show the person, not the last frame.
+   */
+  | { type: 'slots'; video: (string | null)[]; audio: (string | null)[]; paused: boolean[] }
   | { type: 'speakers'; ids: string[] }
   | { type: 'camera'; id: string; on: boolean }
   | { type: 'mic'; id: string; on: boolean }

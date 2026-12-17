@@ -41,7 +41,19 @@ This package list has not been re-run inside a Linux container yet. The CMake fi
 
 Signaling listens on TCP `SIGNALING_PORT` (7880). Each media worker listens on one UDP port, starting at `MEDIA_PORT_BASE` (40000). Open that TCP port and `WORKER_COUNT` UDP ports.
 
-Set `ANNOUNCED_IP` to the address browsers should send media to. Leave it as `127.0.0.1` only when the browser is on the same machine. For callers on other machines, set it to this host's reachable IP and set `ICE_SERVERS` if those callers are behind NAT. Mirror answers ICE as an ice-lite server; it does not dial out through a TURN server itself. A TURN server in `ICE_SERVERS` is used by the browser.
+Set `ANNOUNCED_IP` to the address browsers should send media to. Leave it as `127.0.0.1` only when the browser is on the same machine. For callers on other machines, set it to this host's reachable IP.
+
+### TURN relay
+
+Some networks (offices, hotels, some mobile carriers) block the UDP that WebRTC uses. A TURN relay lets those people join: their browser reaches the relay over UDP or TCP, and the relay forwards to Mirror's media ports. `docker-compose.yaml` runs one (coturn) next to Mirror, on by default with nothing to configure:
+
+- **Secret.** Mirror makes a random secret on first start and keeps it in its data volume (`data/turn.secret`); the relay reads it from there. Mirror signs browser credentials with it that expire after `TURN_TTL_SEC`, so no lasting password reaches browsers. Set `TURN_SECRET` to use your own instead (the same value reaches both services), or `TURN_ENABLED=false` to turn the relay off.
+- **Ports.** Compose publishes `3478` UDP and TCP and `49160-49200` UDP (one port per relayed person, so about 40 at once); Docker opens published ports in the host firewall itself. Only a firewall outside the server, such as a cloud provider's security group, needs them too.
+- **Address.** Without `TURN_URLS`, browsers are pointed at `ANNOUNCED_IP:3478`. To use a hostname instead, its DNS record must point straight at the server (in Cloudflare, "DNS only"): Cloudflare's proxy does not carry TURN.
+
+Outside Docker (`pnpm dev`) no relay runs, so TURN stays off unless you set `TURN_ENABLED` or `TURN_SECRET` and run one yourself.
+
+The relay only forwards to `ANNOUNCED_IP`, so it cannot be used to reach anything else. For networks that allow only HTTPS, mount a certificate and set `TURN_TLS_CERT` and `TURN_TLS_KEY` (paths inside the turn container), open `5349` TCP, and add `turns:your.host:5349?transport=tcp` to `TURN_URLS`.
 
 ## Environment
 
@@ -60,7 +72,13 @@ Copy `.env.example` to `.env`. `pnpm dev` loads it. An empty value means the def
 | `SECRET_FILE` | `data/secret.key` | Where the generated secret is kept |
 | `ACCOUNTS_FILE` | `data/accounts.json` | Accounts (scrypt password hashes) and pending invites, readable by the server user only |
 | `SETTINGS_FILE` | `data/settings.json` | Saved admin settings, including whether recording is allowed |
-| `ICE_SERVERS` | `[]` | JSON array of RTCIceServer objects handed to the browser |
+| `ICE_SERVERS` | `[]` | JSON array of extra RTCIceServer objects handed to the browser |
+| `TURN_ENABLED` | `true` in docker compose, `false` otherwise | Run and announce the TURN relay. See [TURN relay](#turn-relay) |
+| `TURN_SECRET` | generated | Secret shared with the `turn` service. Unset: generated into `TURN_SECRET_FILE` |
+| `TURN_SECRET_FILE` | `data/turn.secret` | Where the generated TURN secret is kept |
+| `TURN_URLS` | `turn:ANNOUNCED_IP:3478` over UDP and TCP | Comma-separated TURN URLs handed to browsers |
+| `TURN_TTL_SEC` | `43200` | How long browser TURN credentials last |
+| `TURN_TLS_CERT`, `TURN_TLS_KEY` | empty | Certificate and key paths in the turn container; enables TLS on 5349 |
 
 ### Media workers
 

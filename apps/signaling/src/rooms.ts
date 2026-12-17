@@ -527,7 +527,7 @@ export class RoomManager {
     switch (ev.event) {
       case 'slots': {
         const p = this.participants.get(ev.data.participantId);
-        p?.conn.send({ type: 'slots', video: ev.data.video, audio: ev.data.audio });
+        p?.conn.send({ type: 'slots', video: ev.data.video, audio: ev.data.audio, paused: ev.data.paused ?? [] });
         break;
       }
       case 'speakers': {

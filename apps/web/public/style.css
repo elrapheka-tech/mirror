@@ -2740,6 +2740,25 @@ select.input {
 .mic-off-mark {
   color: #ff8f92;
 }
+.tile-note {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  background: rgb(0 0 0 / 55%);
+  backdrop-filter: blur(10px);
+  color: #e4e4e7;
+  font-size: 11.5px;
+  pointer-events: none;
+}
+.tile-note[hidden] {
+  display: none;
+}
+#call.layout-speaker .tile:not(.featured) .tile-note,
+#call.presenting .tile:not(.featured) .tile-note {
+  display: none;
+}
 .tile-pin {
   position: absolute;
   top: 8px;

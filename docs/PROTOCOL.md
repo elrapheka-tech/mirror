@@ -13,8 +13,9 @@ working; the [changelog](#changelog) says what each addition enables.
    cookie, or `Authorization: Bearer <API_KEY>`, makes the token a member's. Without either the
    token is a guest's, and the server refuses it (`403`, `code: "not_started"`) until a member
    has opened the meeting.
-2. Create one `RTCPeerConnection` (`bundlePolicy: "max-bundle"`), add the transceivers below in
-   this order, and create an offer.
+2. Get `GET /config` and create one `RTCPeerConnection` with its `iceServers` (they include
+   short-lived TURN credentials when the server runs a relay; fetch it again for each join) and
+   `bundlePolicy: "max-bundle"`. Add the transceivers below in this order, and create an offer.
 3. Open a WebSocket to `/ws` and send `{ "type": "join", "token": "...", "sdp": "<offer>" }`.
 4. The server answers `joined` with its SDP answer and which offer `mid` carries which slot.
 
@@ -82,10 +83,12 @@ Tiles are slots, not people. The server decides who is in each video slot (speak
 then pins, then join order, with paging) and tells you with `slots`:
 
 ```json
-{ "type": "slots", "video": ["P_ab", null, ...10], "audio": ["P_cd", null, ...5] }
+{ "type": "slots", "video": ["P_ab", null, ...10], "paused": [false, ...10], "audio": ["P_cd", null, ...5] }
 ```
 
-`video[k]` is who is on the video section `slotMids.video[k]`; paired audio section
+`paused[k]` is true while video slot k sends nothing because this connection cannot fit even its
+smallest layer: show the person (avatar, name) rather than the last frame. `video[k]` is who is on
+the video section `slotMids.video[k]`; paired audio section
 `slotMids.pairedAudio[k]` carries the same person's voice while they speak. `audio` lists who is
 on each shared audio section. Ask for different tiles with `prefs`.
 
@@ -127,6 +130,17 @@ Server to client: `joined`, `participantJoined`, `participantLeft`, `slots`, `sp
 - Cameras: the web app now sends 24 fps L1T2, and the server forwards full frame rate to grids.
 - `POST /api/recordings/:id/transcribe` queues a transcript for an existing recording.
 - Worker stats gain optional `delayLimited` and `twccFeedback`.
+
+**2026-12-18**
+
+- `slots` gains `paused` (one boolean per video slot). Absent from older servers: treat as all
+  false. The server now chooses layers per viewer from a bandwidth budget rather than after
+  packet loss.
+- Receivers may set `RTCRtpReceiver.jitterBufferTarget` (the web app uses 250 ms on poor
+  connections) to ride out jitter; set it on audio and video alike to keep them in sync.
+
+- `GET /config` `iceServers` includes a TURN relay with credentials that expire (default 12 h)
+  when the server sets `TURN_SECRET`. Fetch it per join rather than caching it.
 
 **2026-12-17 (later)**
 

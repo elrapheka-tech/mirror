@@ -75,6 +75,11 @@ typedef struct {
      * effect at the next frame; going up waits for a keyframe, which the lower layers need. */
     uint8_t cur_sid;
     uint8_t want_sid;
+    /* Temporal layer, latched the same way at picture starts so a frame is never cut in half. */
+    uint8_t cur_tid;
+    uint8_t want_tid;
+    /* No step up before this time: the slot just stepped down, so quality does not flap. */
+    uint64_t up_ok_ms;
     /* For sender reports: what went out on this slot, and whether a report is due now (the
      * slot's timestamp mapping changed, so receivers need the new one to keep lip sync). */
     uint32_t sent_packets;
@@ -132,6 +137,13 @@ struct participant {
     bool video_seen;
     uint64_t last_pli_ms;
     uint64_t upper_layer_ms; /* last time this camera sent a spatial layer above the base */
+    /* What each camera layer costs, by spatial and temporal layer, measured each second. */
+    uint32_t layer_bytes[3][3];
+    double layer_bps[3][3];
+    bool layers_measured; /* a full second of layer rates is in */
+    uint8_t measure_ticks;
+    uint32_t screen_bytes;
+    double screen_bps;
     /* Screen share: a second video stream, told apart from the camera by its SSRC. */
     uint32_t screen_ssrc;
     rx_stats_t sstats;
@@ -494,39 +506,18 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
     pacer_enqueue(&s->pacer, PRIO_AUDIO, out, n, now);
 }
 
-/* A struggling viewer steps down one level at a time, resolution before frame rate:
- *   0  everything            (full size, 24 fps)
- *   1  half size             (VP9 spatial layer 1)
- *   2  quarter size          (spatial layer 0)
- *   3  quarter size, 12 fps  (temporal layer 0)
- *   4  as 3, and tiles beyond the most active four pause
- * Cameras without spatial layers (VP8, or browsers without SVC) go straight to 12 fps. */
-#define CONGESTION_MAX 4
+/* Each viewer gets the camera layers that fit their bandwidth estimate (see allocate_video),
+ * so quality steps down by switching layers at frame boundaries, never by dropping packets out
+ * of frames, which freezes the picture until the next keyframe. */
 #define SPATIAL_RECENT_MS 2000
+#define CONGESTION_MAX 4
 
 static bool has_spatial_layers(const participant_t *src, uint64_t now) {
     return src->upper_layer_ms && now - src->upper_layer_ms < SPATIAL_RECENT_MS;
 }
 
-static uint8_t camera_max_sid(const participant_t *s) {
-    return s->congestion == 0 ? 2 : s->congestion == 1 ? 1 : 0;
-}
-
-/* Cameras send 24 fps as L1T2 or L3T2 (temporal layers 0-1), and every viewer gets both.
- * Older clients send 30 fps as L1T3; for them layer 2 goes only to a single tile, so their
- * grids stay at 15 fps as before. */
-static int camera_max_tid(const participant_t *s, const participant_t *src, uint64_t now) {
-    int active = 0;
-    for (int i = 0; i < MAX_VSLOTS; i++) {
-        if (s->vslot[i].src) active++;
-    }
-    bool spatial = has_spatial_layers(src, now);
-    if (s->congestion >= 3 || (!spatial && s->congestion >= 1)) return 0;
-    return active <= 1 ? 2 : 1;
-}
-
 static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
-                          const vpx_desc_t *d, int max_tid, uint64_t now) {
+                          const vpx_desc_t *d, uint64_t now) {
     if (slot->need_keyframe) {
         if (!(d->start_of_frame && d->keyframe)) {
             request_slot_keyframe(s, slot);
@@ -537,6 +528,7 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         slot->ts_off = slot->last_ts + VIDEO_TS_STEP - pkt->ts;
         slot->sr_due = true;
         slot->cur_sid = slot->want_sid; /* a keyframe: every layer can start here */
+        slot->cur_tid = slot->want_tid;
         if (d->has_picture_id) slot->pid_off = (uint16_t)(slot->last_pid + 1 - d->picture_id);
         if (d->has_tl0picidx) slot->tl0_off = (uint8_t)(slot->last_tl0 + 1 - d->tl0picidx);
     }
@@ -545,6 +537,7 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     bool picture_start = d->start_of_frame && d->sid == 0;
     if (picture_start) {
         slot->frame_key = d->keyframe;
+        slot->cur_tid = slot->want_tid;
         if (slot->want_sid < slot->cur_sid) {
             slot->cur_sid = slot->want_sid;
         } else if (slot->want_sid > slot->cur_sid) {
@@ -553,7 +546,7 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         }
     }
 
-    if (d->tid > max_tid) {
+    if (d->tid > slot->cur_tid) {
         slot->seq_off--;
         if (picture_start) slot->pid_off--;
         g_tl_drops++;
@@ -650,6 +643,7 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         request_keyframe(p);
     }
     if (d.sid > 0) p->upper_layer_ms = now;
+    p->layer_bytes[d.sid < 3 ? d.sid : 2][d.tid < 3 ? d.tid : 2] += (uint32_t)pkt->payload_len + 20;
 
     if (r->record) {
         if (!p->rec_video) {
@@ -667,8 +661,7 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         for (int k = 0; k < MAX_VSLOTS; k++) {
             slot_t *slot = &s->vslot[k];
             if (slot->src == p && !slot->paused) {
-                slot->want_sid = camera_max_sid(s);
-                forward_video(s, slot, pkt, &d, camera_max_tid(s, p, now), now);
+                forward_video(s, slot, pkt, &d, now);
                 break;
             }
         }
@@ -694,6 +687,7 @@ static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     }
     /* Only the presenter's screen counts; a stale share still in flight is dropped. */
     if (r->presenter != p) return;
+    p->screen_bytes += (uint32_t)pkt->payload_len + 20;
 
     if (r->record) {
         if (!p->rec_screen) {
@@ -710,10 +704,7 @@ static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     for (int i = 0; i < r->nmembers; i++) {
         participant_t *s = r->members[i];
         if (s == p || !s->srtp_ready || s->hidden || s->sslot.src != p) continue;
-        /* A shared screen keeps its full frame rate and size unless the viewer is badly
-         * congested: slides and text matter more than camera motion. */
-        s->sslot.want_sid = 2;
-        forward_video(s, &s->sslot, pkt, &d, s->congestion >= 3 ? 0 : 2, now);
+        forward_video(s, &s->sslot, pkt, &d, now);
     }
 }
 
@@ -1245,6 +1236,11 @@ static void emit_slots(participant_t *s, uint64_t now) {
         if (k) sb_putc(&sb, ',');
         sb_json_str(&sb, s->vslot[k].src ? s->vslot[k].src->id : NULL);
     }
+    sb_puts(&sb, "],\"paused\":[");
+    for (int k = 0; k < MAX_VSLOTS; k++) {
+        if (k) sb_putc(&sb, ',');
+        sb_puts(&sb, s->vslot[k].src && s->vslot[k].paused ? "true" : "false");
+    }
     sb_puts(&sb, "],\"audio\":[");
     for (int k = 0; k < MAX_ASLOTS; k++) {
         if (k) sb_putc(&sb, ',');
@@ -1270,29 +1266,145 @@ static void apply_congestion(participant_t *s, uint64_t now) {
     }
     s->pacer.drops_window = 0;
 
-    /* Top level: keep pinned tiles, speakers and the 4 most recently active; pause the rest. */
+}
+
+/* ---------- bandwidth allocation ---------- */
+
+#define ALLOC_HEADROOM 0.85     /* of the estimate; the rest absorbs bursts and estimate error */
+#define AUDIO_RESERVE_BPS 45000 /* per forwarded voice: Opus plus packet overhead */
+#define UP_MARGIN 1.15          /* a step up must fit with this much to spare ... */
+#define UP_HOLD_MS 3000         /* ... and not come right after a step down */
+#define MAX_STEPS 4
+
+typedef struct {
+    uint8_t sid, tid;
+} step_t;
+
+/* Cheapest first: quarter size at 12 fps, then 24 fps, then half and full size. A camera
+ * without spatial layers has one size; its third step is the 30 fps layer of older clients. */
+static int layer_steps(const participant_t *src, uint64_t now, step_t *out) {
+    int n = 0;
+    out[n++] = (step_t){0, 0};
+    out[n++] = (step_t){0, 1};
+    if (has_spatial_layers(src, now)) {
+        out[n++] = (step_t){1, 1};
+        out[n++] = (step_t){2, 1};
+    } else {
+        out[n++] = (step_t){0, 2};
+    }
+    return n;
+}
+
+/* Bitrate of everything a viewer receives at this step: the layers it decodes on top of. Until a
+ * camera has been measured, assume typical costs: treating it as free would send everything into
+ * a slow link at once, and the first seconds of a call are when freezes are most noticed. */
+static double step_cost(const participant_t *src, step_t st) {
+    if (!src->layers_measured) {
+        if (st.sid == 2) return 900000;
+        if (st.sid == 1) return 330000;
+        return st.tid == 0 ? 60000 : 110000;
+    }
+    double sum = 0;
+    for (int s = 0; s <= st.sid; s++)
+        for (int t = 0; t <= st.tid; t++) sum += src->layer_bps[s][t];
+    return sum;
+}
+
+static int tile_rank(const participant_t *s, const participant_t *q, uint64_t now) {
+    if (has_pin(s, q)) return 0;
+    if (is_speaking(q, now)) return 1;
+    return 2;
+}
+
+/* Fits the viewer's video into their bandwidth estimate: the shared screen first, then every
+ * tile at its cheapest step, then steps up one at a time in priority order (pinned, speaking,
+ * recently heard). Tiles that do not fit even at the cheapest step pause, and the client is
+ * told, so it shows the person instead of a frozen frame. */
+static void allocate_video(participant_t *s, uint64_t now) {
+    double budget = pacer_limit_bps(&s->pacer, now) * ALLOC_HEADROOM;
+    /* Packets dropped anyway mean the estimate is behind; leave more room until they stop. */
+    double scale = 1.0 - 0.2 * s->congestion;
+    budget *= scale < 0.2 ? 0.2 : scale;
+    int voices = 0;
+    for (int k = 0; k < MAX_ASLOTS; k++) voices += s->aslot[k].src != NULL;
+    for (int k = 0; s->paired && k < MAX_VSLOTS; k++) voices += s->paslot[k].src != NULL;
+    budget -= voices * AUDIO_RESERVE_BPS;
+
+    if (s->sslot.src) {
+        /* Slides and text matter more than camera motion: the screen goes first, whole. */
+        double screen = s->sslot.src->screen_bps;
+        s->sslot.want_sid = 2;
+        s->sslot.want_tid = budget >= screen || screen == 0 ? 2 : 0;
+        budget -= s->sslot.want_tid ? screen : screen / 2;
+    }
+
     int order[MAX_VSLOTS], n = 0;
     for (int k = 0; k < MAX_VSLOTS; k++)
         if (s->vslot[k].src) order[n++] = k;
-    for (int i = 1; i < n; i++)
-        for (int j = i; j > 0 && s->vslot[order[j]].src->last_voice_ms >
-                                     s->vslot[order[j - 1]].src->last_voice_ms;
-             j--) {
+    for (int i = 1; i < n; i++) {
+        for (int j = i; j > 0; j--) {
+            participant_t *a = s->vslot[order[j]].src, *b = s->vslot[order[j - 1]].src;
+            int ra = tile_rank(s, a, now), rb = tile_rank(s, b, now);
+            if (ra > rb || (ra == rb && a->last_voice_ms <= b->last_voice_ms)) break;
             int t = order[j];
             order[j] = order[j - 1];
             order[j - 1] = t;
         }
+    }
+
+    step_t steps[MAX_VSLOTS][MAX_STEPS];
+    int nsteps[MAX_VSLOTS], level[MAX_VSLOTS], current[MAX_VSLOTS];
     for (int i = 0; i < n; i++) {
         slot_t *slot = &s->vslot[order[i]];
-        bool keep = s->congestion < CONGESTION_MAX || i < 4 || has_pin(s, slot->src) ||
-                    is_speaking(slot->src, now);
-        if (!keep && !slot->paused) {
-            slot->paused = true;
-        } else if (keep && slot->paused) {
+        nsteps[i] = layer_steps(slot->src, now, steps[i]);
+        current[i] = slot->paused ? -1 : 0;
+        for (int j = 0; j < nsteps[i]; j++)
+            if (steps[i][j].sid == slot->want_sid && steps[i][j].tid == slot->want_tid) current[i] = j;
+        double base = step_cost(slot->src, steps[i][0]);
+        bool resume = current[i] < 0;
+        if (resume && now < slot->up_ok_ms) {
+            level[i] = -1;
+        } else if (base * (resume ? UP_MARGIN : 1.0) <= budget) {
+            level[i] = 0;
+            budget -= base;
+        } else {
+            level[i] = -1;
+        }
+    }
+    for (bool more = true; more;) {
+        more = false;
+        for (int i = 0; i < n; i++) {
+            if (level[i] < 0 || level[i] + 1 >= nsteps[i]) continue;
+            slot_t *slot = &s->vslot[order[i]];
+            double inc = step_cost(slot->src, steps[i][level[i] + 1]) - step_cost(slot->src, steps[i][level[i]]);
+            bool beyond = level[i] + 1 > current[i];
+            if (beyond && now < slot->up_ok_ms) continue;
+            if (inc * (beyond ? UP_MARGIN : 1.0) > budget) continue;
+            budget -= inc;
+            level[i]++;
+            more = true;
+        }
+    }
+
+    for (int i = 0; i < n; i++) {
+        slot_t *slot = &s->vslot[order[i]];
+        if (level[i] < 0) {
+            if (!slot->paused) {
+                slot->paused = true;
+                slot->up_ok_ms = now + UP_HOLD_MS;
+                s->slots_dirty = true;
+            }
+            continue;
+        }
+        if (slot->paused) {
             slot->paused = false;
             slot->need_keyframe = true;
             request_keyframe(slot->src);
+            s->slots_dirty = true;
         }
+        if (level[i] < current[i]) slot->up_ok_ms = now + UP_HOLD_MS;
+        slot->want_sid = steps[i][level[i]].sid;
+        slot->want_tid = steps[i][level[i]].tid;
     }
 }
 
@@ -1361,6 +1473,7 @@ void room_tick_100ms(void) {
             assign_video(r, s, now);
             assign_audio(r, s); /* after video: paired audio follows the tiles */
             assign_screen(r, s);
+            if (s->srtp_ready && !s->hidden) allocate_video(s, now);
             emit_slots(s, now);
         }
     }
@@ -1372,8 +1485,27 @@ void room_tick_100ms(void) {
     }
 }
 
+/* Turns the last second's byte counts into layer bitrates, smoothed over a few seconds. */
+static void measure_layers(participant_t *p) {
+    bool any = false;
+    for (int s = 0; s < 3; s++)
+        for (int t = 0; t < 3; t++) any |= p->layer_bytes[s][t] > 0;
+    /* The first tick with data covers only part of a second; trust rates from the second on. */
+    if (any && p->video_seen && ++p->measure_ticks >= 2) p->layers_measured = true;
+    for (int s = 0; s < 3; s++)
+        for (int t = 0; t < 3; t++) {
+            double bps = p->layer_bytes[s][t] * 8.0;
+            p->layer_bps[s][t] = p->layer_bps[s][t] ? 0.6 * p->layer_bps[s][t] + 0.4 * bps : bps;
+            p->layer_bytes[s][t] = 0;
+        }
+    double screen = p->screen_bytes * 8.0;
+    p->screen_bps = p->screen_bps ? 0.6 * p->screen_bps + 0.4 * screen : screen;
+    p->screen_bytes = 0;
+}
+
 void room_tick_1s(void) {
     uint64_t now = now_ms();
+    for (int i = 0; i < g_nparts; i++) measure_layers(g_parts[i]);
     participant_t *expired[256];
     int nexp = 0;
     for (int i = 0; i < g_nparts; i++) {

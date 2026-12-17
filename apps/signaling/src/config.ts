@@ -19,6 +19,11 @@ export interface SignalingConfig {
   jwtSecret: string;
   jwtSecretIsDefault: boolean;
   iceServers: unknown[];
+  /**
+   * TURN relay with time-limited credentials (TURN REST API); null when off. On with TURN_SECRET
+   * or TURN_ENABLED. An empty secret means "generated": kept in secretFile, which the relay reads.
+   */
+  turn: { secret: string; secretFile: string; urls: string[]; ttlSec: number } | null;
   /** Browser origins allowed to read public GET endpoints (/config, /rooms/:id). Empty = no CORS. */
   corsOrigins: string[];
 
@@ -118,6 +123,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     jwtSecret,
     jwtSecretIsDefault: jwtSecret === DEV_SECRET,
     iceServers,
+    turn:
+      env.TURN_SECRET || bool(env, 'TURN_ENABLED', false)
+      ? {
+          secret: env.TURN_SECRET ?? '',
+          secretFile: path.resolve(repoRoot, str(env, 'TURN_SECRET_FILE', 'data/turn.secret')),
+          // Without TURN_URLS, the relay runs next to Mirror on the announced address.
+          urls: (env.TURN_URLS ?? '').trim()
+            ? env.TURN_URLS!.split(',').map((u) => u.trim()).filter(Boolean)
+            : [`turn:${announcedIp}:3478?transport=udp`, `turn:${announcedIp}:3478?transport=tcp`],
+          ttlSec: num(env, 'TURN_TTL_SEC', 12 * 3600),
+        }
+      : null,
     corsOrigins: str(env, 'CORS_ORIGINS', '')
       .split(',')
       .map((o) => o.trim().replace(/\/+$/, ''))

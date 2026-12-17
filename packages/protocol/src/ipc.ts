@@ -124,6 +124,6 @@ export type WorkerEvent =
   | { event: 'participantDisconnected'; data: { participantId: string; reason: string } }
   | {
       event: 'slots';
-      data: { participantId: string; video: (string | null)[]; audio: (string | null)[] };
+      data: { participantId: string; video: (string | null)[]; audio: (string | null)[]; paused?: boolean[] };
     }
   | { event: 'speakers'; data: { roomId: string; speakers: string[] } };
