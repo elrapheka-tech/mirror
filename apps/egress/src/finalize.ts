@@ -497,6 +497,24 @@ export interface ComposeJob {
   cancel(): void;
 }
 
+let libvpxCheck: Promise<boolean> | null = null;
+
+/**
+ * Whether this ffmpeg can decode VP9 with libvpx. Cameras send VP9 in three spatial layers, and
+ * browsers mark every layer as shown: ffmpeg's own decoder then outputs three sizes per frame,
+ * which the encoder refuses. libvpx, like a browser, outputs only the last (largest) one.
+ */
+function hasLibvpx(ffmpegPath: string): Promise<boolean> {
+  libvpxCheck ??= new Promise((resolve) => {
+    const p = spawn(ffmpegPath, ['-hide_banner', '-decoders'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    p.stdout!.on('data', (d: Buffer) => (out += d.toString()));
+    p.on('error', () => resolve(false));
+    p.on('exit', () => resolve(/\blibvpx-vp9\b/.test(out)));
+  });
+  return libvpxCheck;
+}
+
 /**
  * Stage 2: build room.mp4 from the person files. One thread, lowest priority, 720p at 15 fps,
  * H.264 veryfast. On failure the person files remain the result and the error is recorded.
@@ -517,9 +535,10 @@ export function composeRoom(dir: string, ffmpegPath: string): ComposeJob {
     const videos: TimedInput[] = [];
     const audios: TimedInput[] = [];
     const screens: TimedInput[] = [];
+    const vp9Decoder = manifest.codec === 'vp9' && (await hasLibvpx(ffmpegPath)) ? ['-c:v', 'libvpx-vp9'] : [];
     people.forEach((f, index) => {
       // One decoder thread per input: ten multi-threaded decoders would take every core.
-      args.push('-threads', '1', '-i', path.join(dir, f.name));
+      args.push('-threads', '1', ...(f.hasVideo !== false ? vp9Decoder : []), '-i', path.join(dir, f.name));
       const timed = { index, offsetMs: f.offsetMs ?? 0, durationMs: durations[index] ?? 0 };
       if (f.kind === 'screen') screens.push(timed);
       else if (f.hasVideo) videos.push(timed);

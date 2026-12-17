@@ -84,8 +84,8 @@ Worker tuning, applied only when the variable is set:
 | `MIN_TILE_MS` | `--min-tile-ms` | Minimum time a tile stays. Default 4000 |
 | `HANGOVER_MS` | `--hangover-ms` | How long someone stays "speaking" after going quiet. Default 500 |
 | `QUEUE_MS` | `--queue-ms` | Per-subscriber send queue bound. Default 100 |
-| `PUBLISHER_KBPS` | `--publisher-kbps` | REMB the worker sends to publishers. Default 1000 |
-| `SUBSCRIBER_START_KBPS` | `--start-kbps` | Initial send estimate. Default 1500 |
+| `PUBLISHER_KBPS` | `--publisher-kbps` | Upload cap (REMB) the worker sends to publishers, plus 1500 while presenting. Default 2000 |
+| `SUBSCRIBER_START_KBPS` | `--start-kbps` | Initial send estimate. Default 3000 |
 | `SUBSCRIBER_MAX_KBPS` | `--max-kbps` | Estimate ceiling. Default 8000 |
 | `PARTICIPANT_TIMEOUT_MS` | `--timeout-ms` | Drop a participant after this long with no packets. Default 15000 |
 

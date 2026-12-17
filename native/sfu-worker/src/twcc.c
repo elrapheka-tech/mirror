@@ -1,331 +1,343 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "twcc.h"
 
-#define TWCC_TICK_US 250
-#define TWCC_REF_TICKS 256 /* 64 ms / 250 us */
-#define TWCC_MAX_FEEDBACK_STATUS 256
-/* Queue-growth threshold per feedback interval (microseconds). */
-#define TWCC_OVERUSE_THRESHOLD_US 4000.0
-#define TWCC_OVERUSE_COOLDOWN_US 100000
-#define TWCC_LIMIT_HOLD_US 2000000
+#include "rtp.h"
 
-/* ---------- sender side: GCC estimate from feedback ---------- */
+#include <math.h>
 
-static double clamp_bps(double bps, double min_bps, double max_bps) {
-    if (bps < min_bps) return min_bps;
-    if (bps > max_bps) return max_bps;
-    return bps;
+#define RX_MASK (TWCC_RX_WINDOW - 1)
+#define TX_MASK (TWCC_TX_HISTORY - 1)
+#define MAX_STATUSES_PER_FEEDBACK 500
+#define DELTA_US 250
+#define REF_US 64000
+
+#define GROUP_US 5000 /* packets sent this close together form one group */
+#define SMOOTHING 0.9 /* trendline smoothing of the accumulated delay */
+#define THRESHOLD_GAIN 4.0
+#define K_UP 0.0087  /* adaptive threshold: grows slowly ... */
+#define K_DOWN 0.039 /* ... and shrinks faster */
+#define OVERUSE_TIME_MS 10.0
+#define DECREASE_FACTOR 0.85
+#define DECREASE_INTERVAL_US 200000
+#define INCREASE_PER_S 0.08
+#define LIMIT_HOLD_US 5000000 /* how long a detected overuse keeps the limit in force */
+#define ACKED_WINDOW_US 500000
+
+/* ---------- receiving side ---------- */
+
+void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t now_us) {
+    int64_t v;
+    if (!t->init) {
+        t->init = true;
+        /* Start one wrap up, so going back a little stays positive; the low 16 bits must stay
+         * the packet's own sequence number, since feedback reports them. */
+        v = 65536 + seq;
+        t->max_seq = v;
+        t->next_report = v;
+    } else {
+        v = t->last_unwrapped + (int16_t)(uint16_t)(seq - t->last_raw);
+    }
+    t->last_raw = seq;
+    t->last_unwrapped = v;
+    if (v < t->next_report) return; /* already reported as lost; too late to matter */
+    if (v > t->max_seq) t->max_seq = v;
+    if (t->max_seq - t->next_report >= TWCC_RX_WINDOW) t->next_report = t->max_seq - TWCC_RX_WINDOW + 1;
+    t->seq_at[v & RX_MASK] = v;
+    t->arrival_us[v & RX_MASK] = now_us;
 }
 
-void twcc_tx_init(twcc_tx_t *tx, double start_bps) {
-    memset(tx, 0, sizeof(*tx));
-    tx->next_seq = 1;
-    tx->estimate_bps = start_bps;
-    tx->measured_bps = start_bps;
-    tx->usage = TWCC_NORMAL;
+size_t twcc_rx_build_feedback(twcc_rx_t *t, uint8_t *out, size_t cap, uint32_t sender_ssrc,
+                              uint32_t media_ssrc) {
+    if (!t->init || t->max_seq < t->next_report) return 0;
+    int64_t base = t->next_report;
+    int count = (int)(t->max_seq - base + 1);
+    if (count > MAX_STATUSES_PER_FEEDBACK) count = MAX_STATUSES_PER_FEEDBACK;
+    /* Header 20, chunks of 7 two-bit statuses, deltas of at most 2 bytes, padding. */
+    size_t worst = 20 + (size_t)((count + 6) / 7) * 2 + (size_t)count * 2 + 3;
+    if (worst > cap) return 0;
+
+    int first = -1;
+    for (int i = 0; i < count; i++) {
+        int64_t v = base + i;
+        if (t->seq_at[v & RX_MASK] == v) {
+            first = i;
+            break;
+        }
+    }
+    if (first < 0) return 0;
+    int64_t ref = t->arrival_us[(base + first) & RX_MASK] / REF_US;
+
+    uint8_t status[MAX_STATUSES_PER_FEEDBACK];
+    int16_t delta[MAX_STATUSES_PER_FEEDBACK];
+    int64_t prev = ref * REF_US;
+    for (int i = 0; i < count; i++) {
+        int64_t v = base + i;
+        if (t->seq_at[v & RX_MASK] != v) {
+            status[i] = 0;
+            continue;
+        }
+        int64_t d = t->arrival_us[v & RX_MASK] - prev;
+        int64_t q = d >= 0 ? (d + DELTA_US / 2) / DELTA_US : -((-d + DELTA_US / 2) / DELTA_US);
+        if (q > INT16_MAX) q = INT16_MAX;
+        if (q < INT16_MIN) q = INT16_MIN;
+        status[i] = (q >= 0 && q <= 255) ? 1 : 2;
+        delta[i] = (int16_t)q;
+        prev += q * DELTA_US; /* accumulate the quantized value so rounding never drifts */
+    }
+
+    size_t off = 20;
+    for (int i = 0; i < count; i += 7) {
+        uint16_t chunk = 0xC000; /* status vector, two-bit symbols */
+        for (int j = 0; j < 7 && i + j < count; j++) chunk |= (uint16_t)(status[i + j] << (12 - 2 * j));
+        wr16(out + off, chunk);
+        off += 2;
+    }
+    for (int i = 0; i < count; i++) {
+        if (status[i] == 1) out[off++] = (uint8_t)delta[i];
+        else if (status[i] == 2) {
+            wr16(out + off, (uint16_t)delta[i]);
+            off += 2;
+        }
+    }
+    while (off % 4) out[off++] = 0;
+
+    out[0] = 0x80 | 15;
+    out[1] = RTCP_RTPFB;
+    wr16(out + 2, (uint16_t)(off / 4 - 1));
+    wr32(out + 4, sender_ssrc);
+    wr32(out + 8, media_ssrc);
+    wr16(out + 12, (uint16_t)base);
+    wr16(out + 14, (uint16_t)count);
+    out[16] = (uint8_t)(ref >> 16);
+    out[17] = (uint8_t)(ref >> 8);
+    out[18] = (uint8_t)ref;
+    out[19] = t->fb_count++;
+    t->next_report = base + count;
+    return off;
 }
 
-uint16_t twcc_tx_on_send(twcc_tx_t *tx, size_t packet_size, int64_t now_us) {
-    if (tx->next_seq == 0) tx->next_seq = 1;
-    uint16_t seq = tx->next_seq++;
-    twcc_send_entry_t *e = &tx->hist[seq & (TWCC_SEND_HIST - 1)];
-    e->seq = seq;
-    e->size = (uint16_t)(packet_size > 65535 ? 65535 : packet_size);
-    e->state = 1;
-    e->send_us = now_us;
+/* ---------- parsing feedback ---------- */
+
+int twcc_parse_feedback(const uint8_t *pkt, size_t len, twcc_result_t *out, int max) {
+    if (len < 20) return -1;
+    size_t plen = ((size_t)rd16(pkt + 2) + 1) * 4;
+    if (plen > len) return -1;
+    uint16_t base = rd16(pkt + 12);
+    int count = rd16(pkt + 14);
+    int32_t ref = (int32_t)((uint32_t)pkt[16] << 16 | (uint32_t)pkt[17] << 8 | pkt[18]);
+    if (ref & 0x800000) ref -= 0x1000000; /* 24-bit signed */
+    if (count > max) return -1;
+
+    uint8_t status[1024];
+    if (count > (int)sizeof(status)) return -1;
+    size_t off = 20;
+    int n = 0;
+    while (n < count) {
+        if (off + 2 > plen) return -1;
+        uint16_t chunk = rd16(pkt + off);
+        off += 2;
+        if (!(chunk & 0x8000)) {
+            uint8_t sym = (uint8_t)((chunk >> 13) & 0x3);
+            int run = chunk & 0x1FFF;
+            for (int i = 0; i < run && n < count; i++) status[n++] = sym;
+        } else if (!(chunk & 0x4000)) {
+            for (int i = 0; i < 14 && n < count; i++) status[n++] = (uint8_t)((chunk >> (13 - i)) & 0x1);
+        } else {
+            for (int i = 0; i < 7 && n < count; i++) status[n++] = (uint8_t)((chunk >> (12 - 2 * i)) & 0x3);
+        }
+    }
+    int64_t arrival = (int64_t)ref * REF_US;
+    for (int i = 0; i < count; i++) {
+        out[i].seq = (uint16_t)(base + i);
+        out[i].received = status[i] == 1 || status[i] == 2;
+        out[i].arrival_us = 0;
+        if (status[i] == 1) {
+            if (off + 1 > plen) return -1;
+            arrival += (int64_t)pkt[off] * DELTA_US;
+            off += 1;
+        } else if (status[i] == 2) {
+            if (off + 2 > plen) return -1;
+            arrival += (int64_t)(int16_t)rd16(pkt + off) * DELTA_US;
+            off += 2;
+        }
+        if (out[i].received) out[i].arrival_us = arrival;
+    }
+    return count;
+}
+
+/* ---------- sending side ---------- */
+
+void twcc_tx_init(twcc_tx_t *t, double start_bps) {
+    memset(t, 0, sizeof(*t));
+    t->threshold = 12.5;
+    t->time_over_ms = -1;
+    t->estimate_bps = start_bps;
+    t->usage = TWCC_NORMAL;
+}
+
+uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t now_us) {
+    uint16_t seq = t->next_seq++;
+    twcc_sent_t *s = &t->sent[seq & TX_MASK];
+    s->seq = seq;
+    s->size = (uint16_t)(size > UINT16_MAX ? UINT16_MAX : size);
+    s->send_us = now_us;
+    s->used = true;
     return seq;
 }
 
-void twcc_tx_on_feedback(twcc_tx_t *tx, const uint8_t *packet, size_t len, int64_t now_us,
-                         double min_bps, double max_bps) {
-    twcc_result_t results[TWCC_MAX_STATUS];
-    int n = twcc_parse_feedback(packet, len, results, TWCC_MAX_STATUS);
-    if (n <= 0) return;
-    tx->feedback_count++;
-
-    double sum_rel = 0;
-    int n_rel = 0, recv = 0, lost = 0;
-    uint64_t acked_bytes = 0;
-    for (int i = 0; i < n; i++) {
-        twcc_send_entry_t *e = &tx->hist[results[i].seq & (TWCC_SEND_HIST - 1)];
-        if (e->state != 1 || e->seq != results[i].seq) continue;
-        e->state = 2;
-        if (results[i].received) {
-            recv++;
-            tx->acked_packets++;
-            acked_bytes += e->size;
-            sum_rel += (double)results[i].arrival_us - (double)e->send_us;
-            n_rel++;
-        } else {
-            lost++;
-            tx->lost_packets++;
+static void detect(twcc_tx_t *t, double trend, double send_delta_ms, int64_t now_us) {
+    int n = t->num_deltas < 60 ? t->num_deltas : 60;
+    double modified = n * trend * THRESHOLD_GAIN;
+    if (modified > t->threshold) {
+        t->time_over_ms = t->time_over_ms < 0 ? send_delta_ms / 2 : t->time_over_ms + send_delta_ms;
+        t->overuse_count++;
+        if (t->time_over_ms > OVERUSE_TIME_MS && t->overuse_count > 1 && trend >= t->prev_trend) {
+            t->time_over_ms = 0;
+            t->overuse_count = 0;
+            t->usage = TWCC_OVERUSE;
         }
-    }
-    if (recv == 0 && lost == 0) return;
-    int64_t dt_us = tx->last_feedback_us ? now_us - tx->last_feedback_us : 100000;
-    if (dt_us < 10000) dt_us = 10000;
-    if (dt_us > 1000000) dt_us = 1000000;
-    tx->last_feedback_us = now_us;
-
-    if (acked_bytes && dt_us > 0) {
-        double bps = (double)acked_bytes * 8.0 * 1000000.0 / (double)dt_us;
-        tx->measured_bps = tx->measured_bps > 0 ? 0.7 * tx->measured_bps + 0.3 * bps : bps;
-    }
-
-    double loss = (recv + lost) > 0 ? (double)lost / (double)(recv + lost) : 0.0;
-    tx->usage = TWCC_NORMAL;
-
-    bool decrease = false;
-    if (loss > 0.10) decrease = true;
-    if (n_rel > 0) {
-        double mean_rel = sum_rel / (double)n_rel;
-        if (tx->have_prev_rel) {
-            double delta = mean_rel - tx->prev_rel_us;
-            double scaled = delta * 100000.0 / (double)dt_us;
-            tx->delay_trend_us = 0.6 * tx->delay_trend_us + 0.4 * scaled;
-            if (tx->delay_trend_us > TWCC_OVERUSE_THRESHOLD_US ||
-                scaled > TWCC_OVERUSE_THRESHOLD_US * 2.0) {
-                tx->usage = TWCC_OVERUSE;
-                decrease = true;
-            } else if (scaled < -TWCC_OVERUSE_THRESHOLD_US) {
-                tx->usage = TWCC_UNDERUSE;
-            }
-        }
-        tx->prev_rel_us = mean_rel;
-        tx->have_prev_rel = true;
-    }
-
-    if (decrease) {
-        if (now_us - tx->last_decrease_us >= TWCC_OVERUSE_COOLDOWN_US) {
-            double factor = tx->usage == TWCC_OVERUSE ? 0.85 : 1.0 - 0.5 * loss;
-            if (factor < 0.5) factor = 0.5;
-            tx->estimate_bps *= factor;
-            if (tx->usage == TWCC_OVERUSE) tx->estimate_bps = tx->estimate_bps * 0.95;
-            tx->estimate_bps = clamp_bps(tx->estimate_bps, min_bps, max_bps);
-            tx->last_decrease_us = now_us;
-            tx->limit_until_us = now_us + TWCC_LIMIT_HOLD_US;
-            if (tx->usage == TWCC_OVERUSE) tx->delay_trend_us *= 0.5;
-        }
+    } else if (modified < -t->threshold) {
+        t->time_over_ms = -1;
+        t->overuse_count = 0;
+        t->usage = TWCC_UNDERUSE;
     } else {
-        double add = tx->estimate_bps * 0.05 * (double)dt_us / 100000.0;
-        if (add < 1500.0) add = 1500.0;
-        tx->estimate_bps = clamp_bps(tx->estimate_bps + add, min_bps, max_bps);
+        t->time_over_ms = -1;
+        t->overuse_count = 0;
+        t->usage = TWCC_NORMAL;
     }
-}
-
-double twcc_tx_limit_bps(const twcc_tx_t *tx, int64_t now_us) {
-    if (tx->limit_until_us <= 0 || now_us >= tx->limit_until_us) return 0.0;
-    return tx->estimate_bps;
-}
-
-/* ---------- receiver side: build feedback from received transport seqs ---------- */
-
-void twcc_rx_on_packet(twcc_rx_t *rx, uint16_t seq, int64_t arrival_us) {
-    if (!rx->started) {
-        rx->started = true;
-        rx->next_report = seq;
-        rx->max_seq = seq;
-        rx->have_pending = true;
-    } else if (seq_newer(seq, rx->max_seq)) {
-        rx->max_seq = seq;
+    /* The threshold follows the trend, so steady jitter on a path stops counting as overuse,
+     * but a large jump (likely a real queue) does not move it. */
+    double abs_mod = fabs(modified);
+    if (abs_mod <= t->threshold + 15.0) {
+        double dt_ms = t->last_detect_us ? (double)(now_us - t->last_detect_us) / 1000.0 : 0;
+        if (dt_ms > 100) dt_ms = 100;
+        double k = abs_mod < t->threshold ? K_DOWN : K_UP;
+        t->threshold += k * (abs_mod - t->threshold) * dt_ms;
+        if (t->threshold < 6) t->threshold = 6;
+        if (t->threshold > 600) t->threshold = 600;
     }
-    /* Late arrivals for already-reported sequence numbers are ignored. */
-    if ((int16_t)(seq - rx->next_report) < 0) return;
-    twcc_rx_entry_t *e = &rx->ring[seq & (TWCC_RX_WIN - 1)];
-    e->seq = seq;
-    e->arrival_us = arrival_us;
-    e->valid = 1;
-    rx->have_pending = true;
+    t->last_detect_us = now_us;
 }
 
-static void put_chunk(uint16_t *chunks, int *n, uint16_t chunk) {
-    if (*n < TWCC_MAX_STATUS) chunks[(*n)++] = chunk;
-}
-
-size_t twcc_rx_build_feedback(twcc_rx_t *rx, uint8_t *out, size_t cap, uint32_t sender_ssrc,
-                              uint32_t media_ssrc) {
-    if (!rx->started || !rx->have_pending) return 0;
-    int16_t ahead = (int16_t)(rx->max_seq - rx->next_report);
-    if (ahead < 0) {
-        rx->have_pending = false;
-        return 0;
+static void on_group_delta(twcc_tx_t *t, double delay_var_ms, double send_delta_ms,
+                           int64_t arrival_us, int64_t now_us) {
+    if (t->num_deltas < 1000) t->num_deltas++;
+    t->accumulated_ms += delay_var_ms;
+    t->smoothed_ms = SMOOTHING * t->smoothed_ms + (1 - SMOOTHING) * t->accumulated_ms;
+    if (!t->first_arrival_us) t->first_arrival_us = arrival_us;
+    int k = (t->trend_head + t->trend_n) % TWCC_TREND_WINDOW;
+    if (t->trend_n == TWCC_TREND_WINDOW) {
+        k = t->trend_head;
+        t->trend_head = (t->trend_head + 1) % TWCC_TREND_WINDOW;
+    } else {
+        t->trend_n++;
     }
-    int count = (int)ahead + 1;
-    if (count > TWCC_MAX_FEEDBACK_STATUS) count = TWCC_MAX_FEEDBACK_STATUS;
-    uint16_t base = rx->next_report;
-    uint16_t end = (uint16_t)(base + count - 1);
+    t->trend_x[k] = (double)(arrival_us - t->first_arrival_us) / 1000.0;
+    t->trend_y[k] = t->smoothed_ms;
 
-    uint8_t sym[TWCC_MAX_FEEDBACK_STATUS];
-    int32_t delta[TWCC_MAX_FEEDBACK_STATUS];
-    uint8_t delta_bytes[TWCC_MAX_FEEDBACK_STATUS];
-    bool have_recv = false;
-    int64_t prev_ticks = 0;
-    uint32_t ref64 = 0;
+    double trend = t->prev_trend;
+    if (t->trend_n == TWCC_TREND_WINDOW) {
+        /* Least-squares slope of smoothed delay over arrival time. */
+        double mx = 0, my = 0;
+        for (int i = 0; i < t->trend_n; i++) {
+            mx += t->trend_x[i];
+            my += t->trend_y[i];
+        }
+        mx /= t->trend_n;
+        my /= t->trend_n;
+        double num = 0, den = 0;
+        for (int i = 0; i < t->trend_n; i++) {
+            num += (t->trend_x[i] - mx) * (t->trend_y[i] - my);
+            den += (t->trend_x[i] - mx) * (t->trend_x[i] - mx);
+        }
+        if (den > 0) trend = num / den;
+    }
+    detect(t, trend, send_delta_ms, now_us);
+    t->prev_trend = trend;
+}
 
-    for (int i = 0; i < count; i++) {
-        uint16_t seq = (uint16_t)(base + i);
-        twcc_rx_entry_t *e = &rx->ring[seq & (TWCC_RX_WIN - 1)];
-        if (!e->valid || e->seq != seq) {
-            sym[i] = 0;
-            delta[i] = 0;
-            delta_bytes[i] = 0;
+static void on_received(twcc_tx_t *t, int64_t send_us, int64_t arrival_us, uint16_t size,
+                        int64_t now_us) {
+    if (!t->acked_window_start_us) t->acked_window_start_us = arrival_us;
+    t->acked_bytes += size;
+    int64_t span = arrival_us - t->acked_window_start_us;
+    if (span >= ACKED_WINDOW_US) {
+        t->acked_bps = t->acked_bytes * 8.0 * 1e6 / (double)span;
+        t->acked_bytes = 0;
+        t->acked_window_start_us = arrival_us;
+    } else if (span < 0) {
+        t->acked_window_start_us = arrival_us; /* receiver clock jumped */
+        t->acked_bytes = size;
+    }
+
+    if (!t->have_group) {
+        t->have_group = true;
+        t->group_first_send = t->group_send = send_us;
+        t->group_arrival = arrival_us;
+        return;
+    }
+    if (send_us - t->group_first_send <= GROUP_US) {
+        if (send_us > t->group_send) t->group_send = send_us;
+        if (arrival_us > t->group_arrival) t->group_arrival = arrival_us;
+        return;
+    }
+    if (send_us < t->group_first_send) return; /* reordered from an older group */
+    if (t->have_prev) {
+        double send_delta = (double)(t->group_send - t->prev_send) / 1000.0;
+        double arrival_delta = (double)(t->group_arrival - t->prev_arrival) / 1000.0;
+        on_group_delta(t, arrival_delta - send_delta, send_delta, t->group_arrival, now_us);
+    }
+    t->prev_send = t->group_send;
+    t->prev_arrival = t->group_arrival;
+    t->have_prev = true;
+    t->group_first_send = t->group_send = send_us;
+    t->group_arrival = arrival_us;
+}
+
+void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t now_us,
+                         double min_bps, double max_bps) {
+    twcc_result_t results[1024];
+    int n = twcc_parse_feedback(pkt, len, results, 1024);
+    if (n <= 0) return;
+    t->feedback_count++;
+    t->last_feedback_us = now_us;
+    for (int i = 0; i < n; i++) {
+        twcc_sent_t *s = &t->sent[results[i].seq & TX_MASK];
+        if (!s->used || s->seq != results[i].seq) continue;
+        /* Each sent packet counts once, so a repeated report cannot inflate loss or rate. */
+        s->used = false;
+        if (!results[i].received) {
+            t->loss_lost++;
             continue;
         }
-        int64_t ticks = (e->arrival_us + TWCC_TICK_US / 2) / TWCC_TICK_US;
-        if (!have_recv) {
-            int64_t ref = ticks / TWCC_REF_TICKS;
-            ref64 = (uint32_t)(ref & 0xFFFFFF);
-            int64_t d = ticks - ref * TWCC_REF_TICKS;
-            sym[i] = 1;
-            delta[i] = (int32_t)d;
-            delta_bytes[i] = 1;
-            prev_ticks = ticks;
-            have_recv = true;
-        } else {
-            int64_t d = ticks - prev_ticks;
-            if (d >= 0 && d <= 255) {
-                sym[i] = 1;
-                delta[i] = (int32_t)d;
-                delta_bytes[i] = 1;
-            } else {
-                if (d > 32767) d = 32767;
-                if (d < -32768) d = -32768;
-                sym[i] = 2;
-                delta[i] = (int32_t)d;
-                delta_bytes[i] = 2;
-            }
-            prev_ticks = ticks;
-        }
-        e->valid = 0;
-    }
-    if (!have_recv) {
-        /* No packet in this range arrived: report all missing and advance. */
-        for (int i = 0; i < count; i++) {
-            sym[i] = 0;
-            delta[i] = 0;
-            delta_bytes[i] = 0;
-        }
+        t->loss_received++;
+        on_received(t, s->send_us, results[i].arrival_us, s->size, now_us);
     }
 
-    uint16_t chunks[TWCC_MAX_STATUS];
-    int nchunks = 0;
-    int pos = 0;
-    while (pos < count) {
-        uint8_t s = sym[pos];
-        int run = 1;
-        while (pos + run < count && sym[pos + run] == s && run < 8191) run++;
-        if (run >= 2) {
-            put_chunk(chunks, &nchunks, (uint16_t)(((uint16_t)(s & 3) << 13) | (uint16_t)run));
-            pos += run;
-        } else {
-            uint16_t chunk = 0x8000 | 0x4000; /* T=1, S=1: 7 two-bit symbols */
-            int take = count - pos < 7 ? count - pos : 7;
-            for (int j = 0; j < 7; j++) {
-                uint8_t v = j < take ? (uint8_t)(sym[pos + j] & 3) : 0;
-                chunk |= (uint16_t)((uint16_t)v << (12 - 2 * j));
-            }
-            put_chunk(chunks, &nchunks, chunk);
-            pos += take;
+    double dt_s = t->last_update_us ? (double)(now_us - t->last_update_us) / 1e6 : 0;
+    if (dt_s > 1) dt_s = 1;
+    t->last_update_us = now_us;
+    switch (t->usage) {
+    case TWCC_OVERUSE:
+        if (now_us - t->last_decrease_us >= DECREASE_INTERVAL_US) {
+            double base = t->acked_bps > 0 ? t->acked_bps : t->estimate_bps;
+            t->estimate_bps = DECREASE_FACTOR * base;
+            t->last_decrease_us = now_us;
+            t->limit_until_us = now_us + LIMIT_HOLD_US;
         }
+        break;
+    case TWCC_NORMAL:
+        t->estimate_bps *= 1.0 + INCREASE_PER_S * dt_s;
+        /* Do not grow far past what the path has actually carried. */
+        if (t->acked_bps > 0 && t->estimate_bps > 1.5 * t->acked_bps + 100000)
+            t->estimate_bps = 1.5 * t->acked_bps + 100000;
+        break;
+    case TWCC_UNDERUSE: break; /* queues are draining: hold until they settle */
     }
-    size_t header = 20;
-    size_t delta_len = 0;
-    for (int i = 0; i < count; i++)
-        if (sym[i]) delta_len += delta_bytes[i];
-    size_t total = header + (size_t)nchunks * 2 + delta_len;
-    size_t padded = (total + 3) & ~(size_t)3;
-    if (padded > cap) return 0;
-
-    memset(out, 0, padded);
-    out[0] = (uint8_t)(0x80 | 15); /* RTPFB, FMT 15 */
-    out[1] = 205;
-    wr16(out + 2, (uint16_t)(padded / 4 - 1));
-    wr32(out + 4, sender_ssrc);
-    wr32(out + 8, media_ssrc);
-    wr16(out + 12, base);
-    wr16(out + 14, (uint16_t)count);
-    out[16] = (uint8_t)((ref64 >> 16) & 0xFF);
-    out[17] = (uint8_t)((ref64 >> 8) & 0xFF);
-    out[18] = (uint8_t)(ref64 & 0xFF);
-    out[19] = rx->fb_count++;
-    size_t p = header;
-    for (int i = 0; i < nchunks; i++) {
-        wr16(out + p, chunks[i]);
-        p += 2;
-    }
-    for (int i = 0; i < count; i++) {
-        if (!sym[i]) continue;
-        if (sym[i] == 1) {
-            out[p++] = (uint8_t)delta[i];
-        } else {
-            wr16(out + p, (uint16_t)(int16_t)delta[i]);
-            p += 2;
-        }
-    }
-    rx->next_report = (uint16_t)(end + 1);
-    rx->have_pending = (int16_t)(rx->max_seq - rx->next_report) >= 0;
-    return padded;
+    if (t->estimate_bps < min_bps) t->estimate_bps = min_bps;
+    if (t->estimate_bps > max_bps) t->estimate_bps = max_bps;
 }
 
-int twcc_parse_feedback(const uint8_t *packet, size_t len, twcc_result_t *out, int max) {
-    if (len < 20) return -1;
-    if ((packet[0] & 0xC0) != 0x80 || (packet[0] & 0x1F) != 15 || packet[1] != 205) return -1;
-    uint16_t base = rd16(packet + 12);
-    uint16_t count = rd16(packet + 14);
-    if (count == 0 || count > TWCC_MAX_STATUS) return -1;
-    int32_t ref24 = ((int32_t)(((uint32_t)packet[16] << 16) | ((uint32_t)packet[17] << 8) |
-                                packet[18])
-                     << 8) >>
-                    8;
-    int64_t ref_ticks = (int64_t)ref24 * TWCC_REF_TICKS;
-    uint8_t sym[TWCC_MAX_STATUS];
-    int n = 0;
-    size_t p = 20;
-    while (n < count) {
-        if (p + 2 > len) return -1;
-        uint16_t chunk = rd16(packet + p);
-        p += 2;
-        if ((chunk & 0x8000) == 0) {
-            uint8_t s = (uint8_t)((chunk >> 13) & 3);
-            int run = chunk & 0x1FFF;
-            if (run == 0) return -1;
-            while (run-- > 0 && n < count) sym[n++] = s;
-        } else if ((chunk & 0x4000) == 0) {
-            for (int i = 13; i >= 0 && n < count; i--)
-                sym[n++] = (uint8_t)(((chunk >> i) & 1) ? 1 : 0);
-        } else {
-            for (int j = 0; j < 7 && n < count; j++)
-                sym[n++] = (uint8_t)((chunk >> (12 - 2 * j)) & 3);
-        }
-    }
-    int outn = 0;
-    int64_t prev_ticks = 0;
-    bool have = false;
-    for (int i = 0; i < n; i++) {
-        uint8_t s = sym[i];
-        bool received = false;
-        int64_t ticks = 0;
-        if (s == 1 || s == 2) {
-            int64_t d;
-            if (s == 1) {
-                if (p + 1 > len) return -1;
-                d = packet[p++];
-            } else {
-                if (p + 2 > len) return -1;
-                d = (int16_t)rd16(packet + p);
-                p += 2;
-            }
-            ticks = have ? prev_ticks + d : ref_ticks + d;
-            prev_ticks = ticks;
-            have = true;
-            received = true;
-        }
-        if (outn < max) {
-            out[outn].seq = (uint16_t)(base + i);
-            out[outn].received = received;
-            out[outn].arrival_us = received ? ticks * TWCC_TICK_US : 0;
-        }
-        outn++;
-    }
-    return outn;
+double twcc_tx_limit_bps(const twcc_tx_t *t, int64_t now_us) {
+    return now_us < t->limit_until_us ? t->estimate_bps : 0;
 }

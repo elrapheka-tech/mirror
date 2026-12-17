@@ -54,6 +54,9 @@ struct ivf_writer {
     bool waiting_keyframe;
     uint32_t frames;
     ts_unwrap_t clock;
+    /* VP9 spatial layers: where each layer frame starts within the temporal unit. */
+    size_t layer_start[8];
+    int layers;
 };
 
 ivf_writer_t *ivf_open(const char *path, bool vp9) {
@@ -81,7 +84,30 @@ ivf_writer_t *ivf_open(const char *path, bool vp9) {
     return w;
 }
 
+/* A temporal unit with several spatial layer frames needs a VP9 superframe index, or decoders
+ * read only the first (smallest) layer. Sizes are written as 4-byte little-endian values.
+ * Browsers show every layer frame, so a decoder that splits superframes (ffmpeg) outputs all
+ * sizes at one timestamp; libvpx, as in browsers, outputs the last. The room file's fps filter
+ * keeps the last frame per timestamp, which is the largest. Clearing show_frame on the lower
+ * layers is not an option: it changes the length of the frame header. */
+static void add_superframe_index(ivf_writer_t *w) {
+    if (w->layers < 2) return;
+    size_t index_len = 2 + 4 * (size_t)w->layers;
+    if (w->frame_len + index_len > MAX_FRAME) return;
+    uint8_t marker = (uint8_t)(0xC0 | (3 << 3) | (w->layers - 1));
+    uint8_t *p = w->frame + w->frame_len;
+    *p++ = marker;
+    for (int i = 0; i < w->layers; i++) {
+        size_t end = i + 1 < w->layers ? w->layer_start[i + 1] : w->frame_len;
+        put_le32(p, (uint32_t)(end - w->layer_start[i]));
+        p += 4;
+    }
+    *p++ = marker;
+    w->frame_len += index_len;
+}
+
 static void ivf_write_frame(ivf_writer_t *w) {
+    add_superframe_index(w);
     uint8_t h[12];
     put_le32(h, (uint32_t)w->frame_len);
     put_le64(h + 4, unwrap(&w->clock, w->frame_ts));
@@ -104,6 +130,7 @@ void ivf_push(ivf_writer_t *w, const rtp_pkt_t *pkt, const vpx_desc_t *d) {
         w->frame_ts = pkt->ts;
         w->frame_len = 0;
         w->expect_seq = pkt->seq;
+        w->layers = 0;
     }
     if (pkt->seq != w->expect_seq) {
         /* A hole in the frame corrupts every frame that references it; resync on a keyframe. */
@@ -112,6 +139,7 @@ void ivf_push(ivf_writer_t *w, const rtp_pkt_t *pkt, const vpx_desc_t *d) {
         return;
     }
     w->expect_seq++;
+    if (d->start_of_frame && w->layers < 8) w->layer_start[w->layers++] = w->frame_len;
     size_t n = pkt->payload_len - d->header_len;
     if (w->frame_len + n > MAX_FRAME) {
         w->in_frame = false;

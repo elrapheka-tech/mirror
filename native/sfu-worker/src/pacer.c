@@ -7,6 +7,11 @@
 /* Drain runs on a timer, so a packet can be a little older than the budget that admitted it. */
 #define QUEUE_SLACK_MS 25
 #define REMB_STALE_MS 2000
+/* Keyframes and retransmissions are what make video decodable again, and a keyframe is a big
+ * burst; dropping its tail only triggers another one. They may queue this much longer. */
+#define KEY_QUEUE_MS 400
+
+static int queue_limit_ms(int prio) { return prio == PRIO_RTX_KEY ? KEY_QUEUE_MS : g_cfg.queue_ms; }
 
 static double limit_bps(const pacer_t *p, uint64_t now) {
     double limit = p->estimate_bps;
@@ -58,13 +63,14 @@ void pacer_free(pacer_t *p) {
 double pacer_limit_bps(const pacer_t *p, uint64_t now) { return limit_bps(p, now); }
 
 static void count_drop(pacer_t *p, uint64_t now) {
+    p->dropped_since_loss++;
     p->drops_total++;
     p->drops_window++;
     p->last_drop_ms = now;
 }
 
 bool pacer_enqueue(pacer_t *p, int prio, const uint8_t *data, size_t len, uint64_t now) {
-    size_t budget = (size_t)(limit_bps(p, now) * g_cfg.queue_ms / 8000.0);
+    size_t budget = (size_t)(limit_bps(p, now) * queue_limit_ms(prio) / 8000.0);
     if (budget < 4 * 1500) budget = 4 * 1500;
     while (p->queued_bytes + len > budget) {
         int victim = -1;
@@ -140,7 +146,7 @@ void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user) {
             return;
         }
         qpkt_t *head = p->q[prio].items[p->q[prio].head];
-        if (now - head->enqueued_ms > (uint64_t)g_cfg.queue_ms + QUEUE_SLACK_MS) {
+        if (now - head->enqueued_ms > (uint64_t)queue_limit_ms(prio) + QUEUE_SLACK_MS) {
             ring_pop_front(&p->q[prio]);
             p->queued_bytes -= head->len;
             free(head);
@@ -153,12 +159,12 @@ void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user) {
         p->queued_bytes -= head->len;
         p->credit_bytes -= head->len;
         send(user, head->data, head->len);
+        p->sent_since_loss++;
         free(head);
     }
 }
 
-void pacer_on_loss(pacer_t *p, double fraction, uint64_t now) {
-    if (now - p->last_loss_update_ms < 500) return;
+static void apply_loss(pacer_t *p, double fraction, uint64_t now) {
     p->last_loss_update_ms = now;
     p->last_fraction = fraction;
     p->loss_limited = fraction >= 0.02;
@@ -166,6 +172,22 @@ void pacer_on_loss(pacer_t *p, double fraction, uint64_t now) {
     else if (fraction < 0.02) p->estimate_bps *= 1.08;
     if (p->estimate_bps < g_cfg.min_bps) p->estimate_bps = g_cfg.min_bps;
     if (p->estimate_bps > g_cfg.max_bps) p->estimate_bps = g_cfg.max_bps;
+}
+
+void pacer_on_loss(pacer_t *p, double fraction, uint64_t now) {
+    if (now - p->last_loss_update_ms < 500) return;
+    /* What we dropped never reached the network; take it out of what the receiver saw missing. */
+    double total = (double)p->sent_since_loss + p->dropped_since_loss;
+    double ours = total > 0 ? p->dropped_since_loss / total : 0;
+    p->sent_since_loss = p->dropped_since_loss = 0;
+    double network = fraction - ours;
+    apply_loss(p, network > 0 ? network : 0, now);
+}
+
+void pacer_on_network_loss(pacer_t *p, double fraction, uint64_t now) {
+    if (now - p->last_loss_update_ms < 500) return;
+    p->sent_since_loss = p->dropped_since_loss = 0;
+    apply_loss(p, fraction, now);
 }
 
 void pacer_on_remb(pacer_t *p, double bps, uint64_t now) {

@@ -84,6 +84,16 @@ function freshCallState() {
     /** Who is presenting their screen, or null. */
     presenter: null,
     canShare: false,
+    /** The camera sends VP9 spatial layers (three sizes). */
+    spatial: false,
+    spatialUnsupported: false,
+    spatialRetryAt: 0,
+    /** Serializes camera setParameters calls; see updateCameraParams. */
+    paramsChain: Promise.resolve(),
+    /** The room's video codec is VP9, the one with spatial layers. */
+    vp9: false,
+    lastFramesEncoded: null,
+    stallSamples: 0,
     qualityKey: '',
     /** id -> { cameraOn, micOn, handRaised } */
     presence: new Map(),
@@ -296,7 +306,6 @@ async function chooseDevice(kind, deviceId) {
     }
   }
   fresh.enabled = old?.enabled ?? true;
-  if (!isAudio) fresh.contentHint = 'detail';
   const sender = isAudio ? state.audioSender : state.videoSender;
   try {
     // While shared audio is mixed in, the sender keeps the mix; the new mic joins it instead.
@@ -786,13 +795,64 @@ const VIDEO_TIERS = [
   { maxOthers: Infinity, width: 320, height: 180, bitrate: 180_000 },
 ];
 
+/** Full, half and quarter size in one VP9 stream, 24 fps in two temporal layers. */
+const SPATIAL_MODE = 'L3T2_KEY';
+const SINGLE_MODE = 'L1T2';
+const SPATIAL_RETRY_MS = 60_000;
+
+/**
+ * In a VP9 room the camera sends three sizes at once, so the server can give a viewer on a poor
+ * connection a smaller picture instead of a frozen one. VP8 cannot do this. Called on join and
+ * then every couple of seconds: if the encoder ever stops producing frames with three layers,
+ * the camera falls back to one and tries again a minute later.
+ * (Never mark the camera with contentHint "detail": VP9 then encodes as screen content, which
+ * has no spatial layers, and the encoder stops.)
+ */
+async function adaptSpatialLayers(framesEncoded = null) {
+  const sender = state.videoSender;
+  if (!sender || !state.vp9 || state.spatialUnsupported) return;
+  // A stall is two samples in a row without a new frame while media is connected; the seconds
+  // before the connection is up encode nothing in any mode.
+  const connected = state.pc?.connectionState === 'connected';
+  if (framesEncoded != null && connected) {
+    const quiet = state.lastFramesEncoded != null && framesEncoded === state.lastFramesEncoded;
+    state.stallSamples = quiet ? state.stallSamples + 1 : 0;
+    state.lastFramesEncoded = framesEncoded;
+  }
+  const stalled = state.spatial && state.stallSamples >= 2;
+  let want = state.spatial;
+  if (stalled) {
+    want = false;
+    state.spatialRetryAt = Date.now() + SPATIAL_RETRY_MS;
+  } else if (!state.spatial && Date.now() >= state.spatialRetryAt) {
+    want = true;
+  }
+  if (want === state.spatial) return;
+  state.spatial = want;
+  state.lastFramesEncoded = null; // judge the new mode on frames it produces
+  state.stallSamples = 0;
+  try {
+    await updateCameraParams(() => {});
+  } catch (err) {
+    // This browser cannot encode VP9 spatial layers; stay on one layer for the rest of the call.
+    state.spatialUnsupported = true;
+    state.spatial = false;
+    console.warn('spatial layers', err);
+    await updateCameraParams(() => {}).catch(() => {});
+  }
+  state.qualityKey = ''; // three sizes get a larger bitrate budget
+  void applyVideoQuality();
+}
+
 async function applyVideoQuality() {
   const sender = state.videoSender;
   const track = state.localStream?.getVideoTracks()[0];
   if (!sender || !track) return;
   const others = Math.max(0, state.names.size - (state.participantId ? 1 : 0));
   const tier = VIDEO_TIERS.find((item) => others <= item.maxOthers) ?? VIDEO_TIERS[VIDEO_TIERS.length - 1];
-  const key = `${tier.width}x${tier.bitrate}`;
+  // Three sizes cost about a quarter more than the top one alone.
+  const bitrate = Math.round(tier.bitrate * (state.spatial ? 1.25 : 1));
+  const key = `${tier.width}x${bitrate}`;
   if (state.qualityKey === key) return;
   state.qualityKey = key;
   try {
@@ -804,16 +864,31 @@ async function applyVideoQuality() {
   } catch (err) {
     console.warn('camera constraints', err);
   }
-  try {
-    const params = sender.getParameters();
-    if (!params.encodings.length) params.encodings = [{}];
-    params.encodings[0].maxBitrate = tier.bitrate;
+  await updateCameraParams((params) => {
+    params.encodings[0].maxBitrate = bitrate;
     params.encodings[0].maxFramerate = CAMERA_FPS;
+    // With spatial layers, a weak uplink drops the top layers on its own; keep the size steady.
     params.degradationPreference = 'maintain-resolution';
+  }).catch((err) => console.warn('video bitrate', err));
+}
+
+/**
+ * Every change to the camera's send parameters goes through here, one at a time, and always
+ * carries the current scalability mode. Two overlapping getParameters/setParameters pairs would
+ * otherwise undo each other, or be refused as stale.
+ */
+function updateCameraParams(change) {
+  const run = state.paramsChain.then(async () => {
+    const sender = state.videoSender;
+    if (!sender) return;
+    const params = sender.getParameters();
+    if (!params.encodings?.length) params.encodings = [{}];
+    change(params);
+    params.encodings[0].scalabilityMode = state.spatial ? SPATIAL_MODE : SINGLE_MODE;
     await sender.setParameters(params);
-  } catch (err) {
-    console.warn('video bitrate', err);
-  }
+  });
+  state.paramsChain = run.catch(() => {});
+  return run;
 }
 
 function showNotice(text) {
@@ -838,7 +913,6 @@ async function join(event) {
     if (!streamIsLive(state.localStream)) state.localStream = await openMedia();
     const camera = state.localStream.getVideoTracks()[0];
     const mic = state.localStream.getAudioTracks()[0];
-    if (camera) camera.contentHint = 'detail';
     $('#preview').srcObject = null;
     $('#self').srcObject = state.localStream;
     watchPicture($('#self'));
@@ -985,6 +1059,8 @@ async function onJoined(msg) {
     });
   }
   await state.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+  state.vp9 = /a=rtpmap:\d+ VP9\/90000/i.test(msg.sdp);
+  await adaptSpatialLayers();
 
   const byMid = new Map(state.pc.getTransceivers().map((t) => [t.mid, t]));
   buildTiles();
@@ -1156,12 +1232,15 @@ async function sampleQuality() {
   let rtt = null;
   let lost = 0;
   let received = 0;
+  let framesEncoded = 0;
+  const cameraMid = state.videoSender && pc.getTransceivers().find((t) => t.sender === state.videoSender)?.mid;
   try {
     const report = await pc.getStats();
     report.forEach((s) => {
-      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded' && s.currentRoundTripTime != null) {
-        rtt = s.currentRoundTripTime;
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') {
+        if (s.currentRoundTripTime != null) rtt = s.currentRoundTripTime;
       }
+      if (s.type === 'outbound-rtp' && s.kind === 'video' && s.mid === cameraMid) framesEncoded = s.framesEncoded ?? 0;
       if (s.type === 'inbound-rtp') {
         lost += s.packetsLost ?? 0;
         received += s.packetsReceived ?? 0;
@@ -1190,6 +1269,8 @@ async function sampleQuality() {
   const label = `Connection quality: ${QUALITY_NAMES[level]}${detail}`;
   el.setAttribute('aria-label', label);
   el.title = label;
+  const camera = state.localStream?.getVideoTracks()[0];
+  if (camera?.enabled) void adaptSpatialLayers(framesEncoded);
 }
 
 // ---------- local media ----------
@@ -1911,6 +1992,9 @@ window.mirrorDebug = {
   get connectionState() {
     return state.pc?.connectionState ?? 'none';
   },
+  get camera() {
+    return { spatial: state.spatial, vp9: state.vp9, unsupported: state.spatialUnsupported, retryAt: state.spatialRetryAt, encoding: state.videoSender?.getParameters().encodings[0] };
+  },
   get remoteSdp() {
     return state.pc?.remoteDescription?.sdp ?? '';
   },
@@ -1951,10 +2035,23 @@ window.mirrorDebug = {
           bytes: s.bytesReceived ?? 0,
           framesDecoded: s.framesDecoded ?? 0,
           fps: s.framesPerSecond ?? 0,
+          width: s.frameWidth ?? 0,
+          height: s.frameHeight ?? 0,
         });
       }
     });
     return out;
+  },
+  async outboundVideo() {
+    if (!state.pc) return [];
+    const report = await state.pc.getStats();
+    const out = [];
+    report.forEach((s) => {
+      if (s.type === 'outbound-rtp' && s.kind === 'video') {
+        out.push({ mode: s.scalabilityMode, width: s.frameWidth, sent: s.framesSent, encoded: s.framesEncoded, limit: s.qualityLimitationReason, impl: s.encoderImplementation, bytes: s.bytesSent });
+      }
+    });
+    return { out, params: state.videoSender?.getParameters().encodings };
   },
   async outbound() {
     if (!state.pc) return [];

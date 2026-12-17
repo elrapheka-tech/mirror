@@ -18,7 +18,7 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 - Recording costs almost no CPU during a call: the worker writes the packets it already has to disk. When a session stops, each person's audio and video is copied into their own WebM within seconds, with no re-encoding.
 - One room file per session, `room.mp4` (every camera in a 720p 16:9 grid at 24 fps, everyone's audio mixed), built later from a queue: one at a time, single-threaded, at the lowest CPU priority, and by default only while no meeting is live. See `RECORDING_COMPOSE` in [SETUP.md](SETUP.md).
 - VP9 preferred, VP8 if the room's first participant cannot send VP9.
-- Cameras send 24 fps in two temporal layers. Every viewer gets the full 24 fps; a viewer whose connection is struggling drops to 12.
+- Cameras send 24 fps. In VP9 rooms they send three sizes at once (full, half, quarter), and each viewer gets the largest their connection carries: a viewer on a poor network sees a smaller picture that keeps moving, instead of a frozen one. Under congestion a viewer steps down a size per second, then to 12 fps, then pauses tiles beyond the four most active; they step back up after 5 calm seconds. VP8 rooms drop to 12 fps instead.
 - Lip sync: each speaker's voice arrives in the same media stream as their tile, and the server sends RTCP sender reports for every stream it forwards, so browsers line audio up with video.
 - Transport-wide congestion control in both directions: the server reports arrival times so each browser's own estimator sizes its upload, and it reads viewers' reports to back off a download before a building queue turns into loss.
 - Recordings made before AI was set up, or whose transcription failed, can be transcribed from the recording page.

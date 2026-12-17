@@ -10,6 +10,7 @@
 #include "twcc.h"
 
 #include <arpa/inet.h>
+#include <unistd.h>
 #include <netinet/in.h>
 
 static int g_failures;
@@ -189,9 +190,20 @@ static void test_pacer(void) {
 
     pacer_on_remb(&p, 300000, 5000);
     CHECK(pacer_limit_bps(&p, 5000) == g_cfg.start_bps);
+    /* 5% reported lost while this pacer sent everything itself: that is network loss. */
+    p.sent_since_loss = 100;
+    p.dropped_since_loss = 0;
     pacer_on_loss(&p, 0.05, 5000);
     CHECK(pacer_limit_bps(&p, 5000) == 300000);
     CHECK(pacer_limit_bps(&p, 5000 + 3000) == p.estimate_bps); /* REMB went stale */
+    /* Loss the pacer caused itself (it dropped 1 in 10) is not the network's. */
+    pacer_t q;
+    pacer_init(&q, g_cfg.start_bps);
+    q.sent_since_loss = 90;
+    q.dropped_since_loss = 10;
+    pacer_on_loss(&q, 0.10, 5000);
+    CHECK(!q.loss_limited && q.estimate_bps >= g_cfg.start_bps);
+    pacer_free(&q);
     pacer_free(&p);
 }
 
@@ -259,8 +271,50 @@ static void test_twcc_estimator(void) {
     CHECK(limit > 0 && limit < 1000000);
 }
 
+/* Two spatial layers in one temporal unit come out of the recorder as one IVF frame with a VP9
+ * superframe index, so decoders see both layers instead of only the smallest. */
+static void test_ivf_superframe(void) {
+    char path[] = "/tmp/mirror-ivf-test-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    ivf_writer_t *w = ivf_open(path, true);
+    CHECK(w != NULL);
+    /* VP9 descriptor: I=1 (7-bit picture id), L=1, B/E per layer; keyframe (P=0). */
+    uint8_t base[] = {0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09,
+                      0xAC, 0x05, 0x00, 0x00, 0x82, 0x22, 0x33};
+    uint8_t upper[] = {0x80, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09,
+                       0xAC, 0x05, 0x02, 0x00, 0x44, 0x55};
+    rtp_pkt_t pkt;
+    vpx_desc_t d;
+    CHECK(rtp_parse(base, sizeof(base), &pkt) && vp9_parse(pkt.payload, pkt.payload_len, &d));
+    CHECK(d.sid == 0 && d.keyframe && d.end_of_frame);
+    ivf_push(w, &pkt, &d);
+    CHECK(rtp_parse(upper, sizeof(upper), &pkt) && vp9_parse(pkt.payload, pkt.payload_len, &d));
+    CHECK(d.sid == 1 && d.start_of_frame && pkt.marker);
+    ivf_push(w, &pkt, &d);
+    CHECK(ivf_frame_count(w) == 1);
+    ivf_close(w);
+
+    FILE *f = fopen(path, "rb");
+    uint8_t buf[128];
+    size_t n = f ? fread(buf, 1, sizeof(buf), f) : 0;
+    if (f) fclose(f);
+    unlink(path);
+    /* 32-byte file header, 12-byte frame header, 3 + 2 payload bytes, 10-byte index. */
+    CHECK(n == 32 + 12 + 5 + 10);
+    uint32_t size = (uint32_t)buf[32] | (uint32_t)buf[33] << 8;
+    CHECK(size == 15);
+    const uint8_t *idx = buf + 44 + 5;
+    uint8_t marker = 0xC0 | (3 << 3) | 1;
+    CHECK(idx[0] == marker && idx[9] == marker);
+    CHECK(idx[1] == 3 && idx[5] == 2); /* layer sizes, little-endian */
+    CHECK(buf[44] == 0x82 && buf[47] == 0x44); /* layer frames copied unchanged */
+}
+
 int main(void) {
     test_json();
+    test_ivf_superframe();
     test_twcc_feedback();
     test_twcc_estimator();
     test_stun_roundtrip();

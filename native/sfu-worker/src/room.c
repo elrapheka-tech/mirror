@@ -33,6 +33,7 @@
 #define RTX_MARK 0x01
 
 static uint64_t g_tl_drops;
+static uint64_t g_sl_drops;
 
 worker_config_t g_cfg = {
     .audio_threshold = 55,
@@ -41,10 +42,13 @@ worker_config_t g_cfg = {
     .min_tile_ms = 4000,
     .hangover_ms = 500,
     .queue_ms = 100,
-    .start_bps = 1500000,
+    /* High enough for a viewer's first second of three-layer video; congestion brings it down. */
+    .start_bps = 3000000,
     .min_bps = 150000,
     .max_bps = 8000000,
-    .publisher_remb_bps = 1000000,
+    /* Above the camera's own top bitrate (1.5 Mbps with three spatial layers in a small call),
+     * so the cap never starves the full-size layer. */
+    .publisher_remb_bps = 2000000,
     .timeout_ms = 15000,
 };
 
@@ -67,6 +71,10 @@ typedef struct {
     uint16_t last_pid;
     uint8_t tl0_off;
     uint8_t last_tl0;
+    /* VP9 spatial layers: the highest one forwarded now, and the one wanted. Going down takes
+     * effect at the next frame; going up waits for a keyframe, which the lower layers need. */
+    uint8_t cur_sid;
+    uint8_t want_sid;
     /* For sender reports: what went out on this slot, and whether a report is due now (the
      * slot's timestamp mapping changed, so receivers need the new one to keep lip sync). */
     uint32_t sent_packets;
@@ -123,6 +131,7 @@ struct participant {
     rx_stats_t vstats;
     bool video_seen;
     uint64_t last_pli_ms;
+    uint64_t upper_layer_ms; /* last time this camera sent a spatial layer above the base */
     /* Screen share: a second video stream, told apart from the camera by its SSRC. */
     uint32_t screen_ssrc;
     rx_stats_t sstats;
@@ -485,15 +494,35 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
     pacer_enqueue(&s->pacer, PRIO_AUDIO, out, n, now);
 }
 
-/* Cameras send 24 fps as L1T2 (layers 0-1), and every viewer gets both: 24 fps. Congestion
- * drops to layer 0 (12 fps). Older clients send 30 fps as L1T3; for them layer 2 is forwarded
- * only to a single tile, so grids stay at 15 fps as before. */
-static int camera_max_tid(const participant_t *s) {
+/* A struggling viewer steps down one level at a time, resolution before frame rate:
+ *   0  everything            (full size, 24 fps)
+ *   1  half size             (VP9 spatial layer 1)
+ *   2  quarter size          (spatial layer 0)
+ *   3  quarter size, 12 fps  (temporal layer 0)
+ *   4  as 3, and tiles beyond the most active four pause
+ * Cameras without spatial layers (VP8, or browsers without SVC) go straight to 12 fps. */
+#define CONGESTION_MAX 4
+#define SPATIAL_RECENT_MS 2000
+
+static bool has_spatial_layers(const participant_t *src, uint64_t now) {
+    return src->upper_layer_ms && now - src->upper_layer_ms < SPATIAL_RECENT_MS;
+}
+
+static uint8_t camera_max_sid(const participant_t *s) {
+    return s->congestion == 0 ? 2 : s->congestion == 1 ? 1 : 0;
+}
+
+/* Cameras send 24 fps as L1T2 or L3T2 (temporal layers 0-1), and every viewer gets both.
+ * Older clients send 30 fps as L1T3; for them layer 2 goes only to a single tile, so their
+ * grids stay at 15 fps as before. */
+static int camera_max_tid(const participant_t *s, const participant_t *src, uint64_t now) {
     int active = 0;
     for (int i = 0; i < MAX_VSLOTS; i++) {
         if (s->vslot[i].src) active++;
     }
-    return s->congestion >= 1 ? 0 : active <= 1 ? 2 : 1;
+    bool spatial = has_spatial_layers(src, now);
+    if (s->congestion >= 3 || (!spatial && s->congestion >= 1)) return 0;
+    return active <= 1 ? 2 : 1;
 }
 
 static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
@@ -507,15 +536,32 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         slot->seq_off = (uint16_t)(slot->last_seq + 1 - pkt->seq);
         slot->ts_off = slot->last_ts + VIDEO_TS_STEP - pkt->ts;
         slot->sr_due = true;
+        slot->cur_sid = slot->want_sid; /* a keyframe: every layer can start here */
         if (d->has_picture_id) slot->pid_off = (uint16_t)(slot->last_pid + 1 - d->picture_id);
         if (d->has_tl0picidx) slot->tl0_off = (uint8_t)(slot->last_tl0 + 1 - d->tl0picidx);
     }
-    if (d->start_of_frame) slot->frame_key = d->keyframe;
+    /* A VP9 superframe starts with spatial layer 0; its picture id and TL0PICIDX cover every
+     * layer in it, so only that start counts as a new picture. */
+    bool picture_start = d->start_of_frame && d->sid == 0;
+    if (picture_start) {
+        slot->frame_key = d->keyframe;
+        if (slot->want_sid < slot->cur_sid) {
+            slot->cur_sid = slot->want_sid;
+        } else if (slot->want_sid > slot->cur_sid) {
+            if (d->keyframe) slot->cur_sid = slot->want_sid;
+            else request_slot_keyframe(s, slot);
+        }
+    }
 
     if (d->tid > max_tid) {
         slot->seq_off--;
-        if (d->start_of_frame) slot->pid_off--;
+        if (picture_start) slot->pid_off--;
         g_tl_drops++;
+        return;
+    }
+    if (d->sid > slot->cur_sid) {
+        slot->seq_off--;
+        g_sl_drops++;
         return;
     }
 
@@ -523,7 +569,9 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     uint32_t ts = pkt->ts + slot->ts_off;
     uint8_t out[1500];
     if (pkt->payload_len > sizeof(out) - 20) return;
-    size_t n = rtp_write_header(out, pkt->marker, s->sub_video_pt, seq, ts, slot->ssrc, s->twcc_ext);
+    /* With upper layers dropped, the last forwarded layer ends the picture for this viewer. */
+    bool marker = pkt->marker || (d->end_of_frame && d->sid == slot->cur_sid);
+    size_t n = rtp_write_header(out, marker, s->sub_video_pt, seq, ts, slot->ssrc, s->twcc_ext);
     uint8_t *payload = out + n;
     memcpy(payload, pkt->payload, pkt->payload_len);
     n += pkt->payload_len;
@@ -601,6 +649,7 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         p->video_seen = true;
         request_keyframe(p);
     }
+    if (d.sid > 0) p->upper_layer_ms = now;
 
     if (r->record) {
         if (!p->rec_video) {
@@ -618,7 +667,8 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         for (int k = 0; k < MAX_VSLOTS; k++) {
             slot_t *slot = &s->vslot[k];
             if (slot->src == p && !slot->paused) {
-                forward_video(s, slot, pkt, &d, camera_max_tid(s), now);
+                slot->want_sid = camera_max_sid(s);
+                forward_video(s, slot, pkt, &d, camera_max_tid(s, p, now), now);
                 break;
             }
         }
@@ -660,9 +710,10 @@ static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     for (int i = 0; i < r->nmembers; i++) {
         participant_t *s = r->members[i];
         if (s == p || !s->srtp_ready || s->hidden || s->sslot.src != p) continue;
-        /* A shared screen keeps its full frame rate unless the viewer is badly congested:
-         * slides and text matter more than camera motion. */
-        forward_video(s, &s->sslot, pkt, &d, s->congestion >= 2 ? 0 : 2, now);
+        /* A shared screen keeps its full frame rate and size unless the viewer is badly
+         * congested: slides and text matter more than camera motion. */
+        s->sslot.want_sid = 2;
+        forward_video(s, &s->sslot, pkt, &d, s->congestion >= 3 ? 0 : 2, now);
     }
 }
 
@@ -689,7 +740,9 @@ static void handle_report_blocks(participant_t *s, const uint8_t *blocks, int co
             if (f > worst) worst = f;
         }
     }
-    if (worst >= 0) pacer_on_loss(&s->pacer, worst, now);
+    /* With transport-cc the loss comes from its feedback instead, which is exact. */
+    bool twcc_active = s->ttx && s->ttx->feedback_count > 0;
+    if (worst >= 0 && !twcc_active) pacer_on_loss(&s->pacer, worst, now);
 }
 
 static void handle_nack(participant_t *s, uint32_t media, uint16_t seq, uint64_t now) {
@@ -742,6 +795,11 @@ static void handle_rtcp(participant_t *p, uint8_t *buf, size_t len, uint64_t now
                                     g_cfg.max_bps);
                 p->pacer.delay_bps = p->ttx->estimate_bps;
                 p->pacer.delay_until_ms = (uint64_t)(p->ttx->limit_until_us / 1000);
+                uint32_t seen = p->ttx->loss_received + p->ttx->loss_lost;
+                if (seen >= 20 && now - p->pacer.last_loss_update_ms >= 500) {
+                    pacer_on_network_loss(&p->pacer, (double)p->ttx->loss_lost / seen, now);
+                    p->ttx->loss_received = p->ttx->loss_lost = 0;
+                }
             } else if (fmt == 1 && plen >= 16) {
                 uint32_t media = rd32(pk + 8);
                 for (size_t f = 12; f + 4 <= plen; f += 4) {
@@ -1202,7 +1260,7 @@ static void emit_slots(participant_t *s, uint64_t now) {
 /* ---------- congestion ---------- */
 
 static void apply_congestion(participant_t *s, uint64_t now) {
-    if (s->pacer.drops_window > 5 && s->congestion < 2) {
+    if (s->pacer.drops_window > 5 && s->congestion < CONGESTION_MAX) {
         s->congestion++;
         s->congestion_changed_ms = now;
     } else if (s->pacer.drops_window == 0 && s->congestion > 0 &&
@@ -1212,7 +1270,7 @@ static void apply_congestion(participant_t *s, uint64_t now) {
     }
     s->pacer.drops_window = 0;
 
-    /* Level 2: keep pinned tiles, speakers and the 4 most recently active; pause the rest. */
+    /* Top level: keep pinned tiles, speakers and the 4 most recently active; pause the rest. */
     int order[MAX_VSLOTS], n = 0;
     for (int k = 0; k < MAX_VSLOTS; k++)
         if (s->vslot[k].src) order[n++] = k;
@@ -1226,7 +1284,7 @@ static void apply_congestion(participant_t *s, uint64_t now) {
         }
     for (int i = 0; i < n; i++) {
         slot_t *slot = &s->vslot[order[i]];
-        bool keep = s->congestion < 2 || i < 4 || has_pin(s, slot->src) ||
+        bool keep = s->congestion < CONGESTION_MAX || i < 4 || has_pin(s, slot->src) ||
                     is_speaking(slot->src, now);
         if (!keep && !slot->paused) {
             slot->paused = true;
@@ -1576,6 +1634,7 @@ const char *room_api_get_stats(const json_t *params, sbuf_t *out) {
     int loss_limited = 0, delay_limited = 0;
     uint64_t twcc_feedback = 0;
     uint64_t now = now_ms();
+    int max_congestion = 0;
     for (int i = 0; i < g_nparts; i++) {
         pacer_t *pc = &g_parts[i]->pacer;
         drops += pc->drops_total;
@@ -1587,20 +1646,23 @@ const char *room_api_get_stats(const json_t *params, sbuf_t *out) {
         if (pc->loss_limited) loss_limited++;
         if (now < pc->delay_until_ms) delay_limited++;
         if (g_parts[i]->ttx) twcc_feedback += g_parts[i]->ttx->feedback_count;
+        if (g_parts[i]->congestion > max_congestion) max_congestion = g_parts[i]->congestion;
     }
     size_t rss = 0;
     uv_resident_set_memory(&rss);
     sb_printf(out,
               "{\"rooms\":%d,\"participants\":%d,\"rxPackets\":%llu,\"rxBytes\":%llu,"
               "\"txPackets\":%llu,\"txBytes\":%llu,\"queueDrops\":%llu,\"dropExpired\":%llu,"
-              "\"dropBudget\":%llu,\"tlDrops\":%llu,\"estimateKbps\":%.0f,\"rembKbps\":%.0f,"
+              "\"dropBudget\":%llu,\"tlDrops\":%llu,\"slDrops\":%llu,\"maxCongestion\":%d,"
+              "\"estimateKbps\":%.0f,\"rembKbps\":%.0f,"
               "\"maxLossPct\":%.1f,\"lossLimited\":%d,\"delayLimited\":%d,"
               "\"twccFeedback\":%llu,\"rssBytes\":%zu}",
               g_nrooms, g_nparts, (unsigned long long)g_net_stats.rx_packets,
               (unsigned long long)g_net_stats.rx_bytes, (unsigned long long)g_net_stats.tx_packets,
               (unsigned long long)g_net_stats.tx_bytes, (unsigned long long)drops,
               (unsigned long long)expired, (unsigned long long)budget,
-              (unsigned long long)g_tl_drops, min_est / 1000.0, min_remb / 1000.0, max_loss * 100.0,
+              (unsigned long long)g_tl_drops, (unsigned long long)g_sl_drops, max_congestion,
+              min_est / 1000.0, min_remb / 1000.0, max_loss * 100.0,
               loss_limited, delay_limited, (unsigned long long)twcc_feedback, rss);
     return NULL;
 }

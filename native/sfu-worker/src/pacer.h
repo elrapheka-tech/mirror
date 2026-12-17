@@ -42,6 +42,10 @@ typedef struct {
     uint32_t drops_window;
     uint64_t last_drop_ms;
     bool loss_limited; /* recent receiver report showed loss; REMB may cap the rate */
+    /* Packets sent and dropped here since the last loss update: a receiver report counts our own
+     * drops as loss, which must not be mistaken for the network's. */
+    uint32_t sent_since_loss;
+    uint32_t dropped_since_loss;
     /* Transport-cc delay-based limit, in force until delay_until_ms (after a detected queue). */
     double delay_bps;
     uint64_t delay_until_ms;
@@ -56,7 +60,10 @@ void pacer_free(pacer_t *p);
 bool pacer_enqueue(pacer_t *p, int prio, const uint8_t *data, size_t len, uint64_t now);
 /* Sends what the budget allows; packets older than the queue limit are dropped, never sent late. */
 void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user);
-/* Loss-based estimate update from a receiver report's fraction lost (0..1). */
+/* Loss-based estimate update from a receiver report's fraction lost (0..1). Packets this pacer
+ * dropped itself are taken out first. */
 void pacer_on_loss(pacer_t *p, double fraction, uint64_t now);
+/* The same, from transport-cc feedback, which covers only packets that left: network loss as is. */
+void pacer_on_network_loss(pacer_t *p, double fraction, uint64_t now);
 void pacer_on_remb(pacer_t *p, double bps, uint64_t now);
 double pacer_limit_bps(const pacer_t *p, uint64_t now);

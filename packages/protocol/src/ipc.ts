@@ -73,6 +73,10 @@ export interface WorkerStats {
   dropBudget: number;
   /** Video packets not forwarded because their temporal layer was above the tile cap. */
   tlDrops: number;
+  /** VP9 spatial-layer packets not forwarded because a congested viewer gets a smaller size. */
+  slDrops?: number;
+  /** The worst viewer congestion level (0 = everything, 4 = tiles paused). */
+  maxCongestion?: number;
   estimateKbps: number;
   rembKbps: number;
   maxLossPct: number;

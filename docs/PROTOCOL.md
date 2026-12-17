@@ -51,9 +51,15 @@ Notes on the optional sections:
 
 Recommended sender settings, which the web app uses:
 
-- Camera: 24 fps, `scalabilityMode: "L1T2"` (two temporal layers: 12 + 12 fps). The server
-  forwards both layers to everyone and drops to the base layer for a congested viewer. Older
-  clients that send 30 fps L1T3 still work; their grid tiles get 15 fps.
+- Camera: 24 fps. In a VP9 room (the answer's video codec), `scalabilityMode: "L3T2_KEY"`:
+  full, half, and quarter size in one stream, each in two temporal layers. The server sends
+  each viewer the largest size their connection carries, stepping down one level per second
+  under congestion: half size, quarter size, quarter size at 12 fps, then pausing tiles beyond
+  the four most active. In a VP8 room, `"L1T2"` (12 + 12 fps); congestion then drops to 12 fps.
+  Start with L1T2 and switch with `setParameters` after the answer. Do not set
+  `contentHint = "detail"` on a camera: VP9 then encodes it as screen content, which has no
+  spatial layers, and the encoder stops. Clients that send 30 fps L1T3 still work; their grid
+  tiles get 15 fps.
 - Screen: `maxFramerate: 15`, `maxBitrate: 1500000`, `contentHint = "detail"`.
 - Microphone: include `urn:ietf:params:rtp-hdrext:ssrc-audio-level`; speaker detection needs it.
 
@@ -64,7 +70,7 @@ Recommended sender settings, which the web app uses:
   transport-cc feedback for your media, so your browser's own congestion control sizes your
   upload; and it numbers what it sends you and reads your feedback to pace your download.
   Browsers offer this by default.
-- **REMB** (`goog-remb`) towards publishers, as an upper bound on the upload (1 Mbps, plus
+- **REMB** (`goog-remb`) towards publishers, as an upper bound on the upload (2 Mbps, plus
   1.5 Mbps while presenting).
 - **RTCP sender reports** on every stream it sends you, translated from the publishers' own,
   so receivers can align audio and video.
@@ -121,6 +127,13 @@ Server to client: `joined`, `participantJoined`, `participantLeft`, `slots`, `sp
 - Cameras: the web app now sends 24 fps L1T2, and the server forwards full frame rate to grids.
 - `POST /api/recordings/:id/transcribe` queues a transcript for an existing recording.
 - Worker stats gain optional `delayLimited` and `twccFeedback`.
+
+**2026-12-17 (later)**
+
+- VP9 spatial layers (L3T2_KEY): the server picks a size per viewer. No protocol change;
+  clients that keep sending one layer still work.
+- The publisher upload cap (REMB) is 2 Mbps, up from 1.
+- Worker stats gain optional `slDrops` and `maxCongestion`.
 
 **2026-12-17 (earlier)**
 
