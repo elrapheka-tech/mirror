@@ -168,6 +168,7 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
 };
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

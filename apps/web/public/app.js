@@ -4,7 +4,34 @@
 
 const AUDIO_SLOTS = 5;
 const VIDEO_SLOTS = 10;
-const AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const NOISE_KEY = 'mirrorNoise';
+const ISOLATION_KEY = 'mirrorVoiceIsolation';
+const NOISE_MODES = ['off', 'standard', 'strong'];
+/** Browsers that can ask the device for voice isolation (it also quiets other voices nearby). */
+const canIsolateVoice = Boolean(navigator.mediaDevices?.getSupportedConstraints?.().voiceIsolation);
+
+function noiseMode() {
+  const saved = readStore(NOISE_KEY);
+  return NOISE_MODES.includes(saved) ? saved : 'strong';
+}
+
+function voiceIsolationOn() {
+  return canIsolateVoice && readStore(ISOLATION_KEY) !== 'off';
+}
+
+/**
+ * Microphone processing for the chosen mode. Echo cancellation and gain control always stay on.
+ * "Standard" is the browser's own noise suppression; "strong" turns it off, because the AI model
+ * (see processedMic) does that job far better, and two suppressors in a row thin out the voice.
+ */
+function audioConstraints() {
+  return {
+    echoCancellation: true,
+    autoGainControl: true,
+    noiseSuppression: noiseMode() === 'standard',
+    ...(canIsolateVoice ? { voiceIsolation: voiceIsolationOn() } : {}),
+  };
+}
 /** Cameras run at 24 fps in two temporal layers (12 + 12), so a struggling viewer can get 12. */
 const CAMERA_FPS = 24;
 const VIDEO_CONSTRAINTS = {
@@ -227,7 +254,7 @@ async function openMedia() {
   const mic = readStore(DEVICE_KEYS.audioinput);
   const cam = readStore(DEVICE_KEYS.videoinput);
   return navigator.mediaDevices.getUserMedia({
-    audio: { ...AUDIO_CONSTRAINTS, ...(mic ? { deviceId: { ideal: mic } } : {}) },
+    audio: { ...audioConstraints(), ...(mic ? { deviceId: { ideal: mic } } : {}) },
     video: { ...VIDEO_CONSTRAINTS, ...(cam ? { deviceId: { ideal: cam } } : {}) },
   });
 }
@@ -266,7 +293,7 @@ async function refreshDevices() {
   }
 }
 
-async function chooseDevice(kind, deviceId) {
+async function chooseDevice(kind, deviceId, reopen = false) {
   writeStore(DEVICE_KEYS[kind], deviceId);
   if (kind === 'audiooutput') {
     for (const audio of $('#audio-sink').children) audio.setSinkId?.(deviceId).catch(() => {});
@@ -280,13 +307,13 @@ async function chooseDevice(kind, deviceId) {
   }
   const isAudio = kind === 'audioinput';
   const old = isAudio ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
-  if (old?.getSettings().deviceId === deviceId) return;
+  if (old?.getSettings().deviceId === deviceId && !reopen) return;
   const previousId = old?.getSettings().deviceId;
   const open = (id, strict) =>
     navigator.mediaDevices
       .getUserMedia(
         isAudio
-          ? { audio: { ...AUDIO_CONSTRAINTS, deviceId: strict ? { exact: id } : { ideal: id } } }
+          ? { audio: { ...audioConstraints(), deviceId: strict ? { exact: id } : { ideal: id } } }
           : { video: { ...VIDEO_CONSTRAINTS, deviceId: strict ? { exact: id } : { ideal: id } } },
       )
       .then((s) => s.getTracks()[0]);
@@ -312,9 +339,11 @@ async function chooseDevice(kind, deviceId) {
   fresh.enabled = old?.enabled ?? true;
   const sender = isAudio ? state.audioSender : state.videoSender;
   try {
+    // The call gets the mic with noise removed; the preview and level meter use it as is.
+    const outgoing = isAudio && state.participantId ? await processedMic(fresh) : fresh;
     // While shared audio is mixed in, the sender keeps the mix; the new mic joins it instead.
-    if (isAudio && state.screenMix) relinkMixMic(fresh);
-    else await sender?.replaceTrack(fresh);
+    if (isAudio && state.screenMix) relinkMixMic(outgoing);
+    else await sender?.replaceTrack(outgoing);
   } catch (err) {
     console.warn('replaceTrack', err);
   }
@@ -338,6 +367,98 @@ async function chooseDevice(kind, deviceId) {
   renderPreview();
   renderTiles();
   await refreshDevices();
+}
+
+// ---------- noise cancellation ----------
+
+const NOISE_DIR = '/vendor/noise-suppressor';
+/** The AI noise remover: one audio context and model per page, one graph per microphone. */
+const denoise = { loading: null, graph: null, track: null, model: null };
+
+/** GTCRN removes the most noise; RNNoise is lighter and the fallback if GTCRN cannot load. */
+function loadDenoiser() {
+  denoise.loading ??= (async () => {
+    const lib = await import(`${NOISE_DIR}/index.js`);
+    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    try {
+      await ctx.audioWorklet.addModule(`${NOISE_DIR}/gtcrn-worklet.js`);
+      const wasm = await lib.loadGtcrn({ url: `${NOISE_DIR}/gtcrn.wasm` });
+      return { ctx, kind: 'gtcrn', make: () => new lib.GtcrnWorkletNode(ctx, { maxChannels: 1, wasmBinary: wasm }) };
+    } catch (err) {
+      console.warn('GTCRN unavailable, using RNNoise', err);
+      await ctx.audioWorklet.addModule(`${NOISE_DIR}/rnnoise-worklet.js`);
+      const wasm = await lib.loadRnnoise({ url: `${NOISE_DIR}/rnnoise.wasm`, simdUrl: `${NOISE_DIR}/rnnoise_simd.wasm` });
+      return { ctx, kind: 'rnnoise', make: () => new lib.RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary: wasm }) };
+    }
+  })();
+  denoise.loading.catch(() => (denoise.loading = null));
+  return denoise.loading;
+}
+
+function releaseDenoiser() {
+  const graph = denoise.graph;
+  denoise.graph = null;
+  denoise.track = null;
+  if (!graph) return;
+  graph.source.disconnect();
+  graph.node.disconnect();
+  graph.node.destroy?.();
+}
+
+/**
+ * The microphone track to send: in "strong" mode the same mic with background noise removed on
+ * this device (nothing leaves it), otherwise the mic as is. Muting still works through the raw
+ * track: a disabled track feeds the model silence. Falls back to the raw mic on any failure.
+ */
+async function processedMic(raw) {
+  releaseDenoiser();
+  if (!raw || noiseMode() !== 'strong') return raw;
+  try {
+    const d = await loadDenoiser();
+    await d.ctx.resume();
+    const source = d.ctx.createMediaStreamSource(new MediaStream([raw]));
+    const node = d.make();
+    const dest = d.ctx.createMediaStreamDestination();
+    dest.channelCount = 1;
+    source.connect(node).connect(dest);
+    denoise.graph = { source, node };
+    denoise.track = dest.stream.getAudioTracks()[0];
+    denoise.model = d.kind;
+    return denoise.track;
+  } catch (err) {
+    console.warn('noise cancellation', err);
+    toast('Strong noise cancellation is not available in this browser; using standard.');
+    return raw;
+  }
+}
+
+/** What the call currently sends as the microphone. */
+function outgoingMic() {
+  return denoise.track ?? state.localStream?.getAudioTracks()[0] ?? null;
+}
+
+const NOISE_HINTS = {
+  off: 'Your microphone as it is. Echo is still cancelled.',
+  standard: "Your browser's own noise reduction. Good for steady hum like fans.",
+  strong: 'AI removes keyboard clicks, fans, traffic and other background noise. It runs on this device; no audio leaves it.',
+};
+
+function renderNoiseControls() {
+  const mode = noiseMode();
+  for (const button of document.querySelectorAll('[data-noise]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.noise === mode));
+  }
+  for (const hint of document.querySelectorAll('.noise-hint')) hint.textContent = NOISE_HINTS[mode];
+  for (const row of document.querySelectorAll('.voice-isolation')) row.hidden = !canIsolateVoice;
+  for (const toggle of document.querySelectorAll('.voice-isolation-toggle')) toggle.checked = voiceIsolationOn();
+}
+
+/** Reopens the microphone with the new processing, keeping the device. */
+async function applyNoiseSettings() {
+  renderNoiseControls();
+  const mic = state.localStream?.getAudioTracks()[0];
+  if (!mic) return;
+  await chooseDevice('audioinput', mic.getSettings().deviceId ?? readStore(DEVICE_KEYS.audioinput), true);
 }
 
 // ---------- mic level ----------
@@ -963,8 +1084,9 @@ async function join(event) {
 async function connect(token, iceServers) {
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   state.pc = pc;
-  const [audioTrack] = state.localStream.getAudioTracks();
+  const [rawAudio] = state.localStream.getAudioTracks();
   const [videoTrack] = state.localStream.getVideoTracks();
+  const audioTrack = await processedMic(rawAudio);
 
   const audioTx = pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [state.localStream] });
   state.audioSender = audioTx.sender;
@@ -1310,6 +1432,7 @@ function adaptJitterBuffer(level) {
 // ---------- local media ----------
 
 function teardown() {
+  releaseDenoiser();
   state.screenTrack?.stop();
   state.screenMix?.screenAudio.stop();
   state.ws?.close();
@@ -1443,7 +1566,7 @@ async function startScreenAudio(screenAudio) {
     const shared = ctx.createMediaStreamSource(new MediaStream([screenAudio]));
     shared.connect(dest);
     state.screenMix = { dest, shared, mic: null, screenAudio };
-    relinkMixMic(state.localStream?.getAudioTracks()[0] ?? null);
+    relinkMixMic(outgoingMic());
     await state.audioSender.replaceTrack(dest.stream.getAudioTracks()[0]);
     // Voice settings flatten music; give the sound more room while it is shared.
     await setAudioBitrate(96_000);
@@ -1474,8 +1597,7 @@ function stopScreenAudio() {
   mix.mic?.disconnect();
   mix.shared.disconnect();
   mix.screenAudio.stop();
-  const mic = state.localStream?.getAudioTracks()[0] ?? null;
-  void state.audioSender?.replaceTrack(mic).catch(() => {});
+  void state.audioSender?.replaceTrack(outgoingMic()).catch(() => {});
   void setAudioBitrate(null);
 }
 
@@ -1877,6 +1999,19 @@ $('#preview').addEventListener('resize', renderPreview);
 $('#preview').addEventListener('loadeddata', renderPreview);
 form.querySelector('input[name=name]').addEventListener('input', renderPreview);
 $('#raise-hand').onclick = toggleHand;
+for (const button of document.querySelectorAll('[data-noise]')) {
+  button.addEventListener('click', () => {
+    writeStore(NOISE_KEY, button.dataset.noise);
+    void applyNoiseSettings();
+  });
+}
+for (const toggle of document.querySelectorAll('.voice-isolation-toggle')) {
+  toggle.addEventListener('change', () => {
+    writeStore(ISOLATION_KEY, toggle.checked ? 'on' : 'off');
+    void applyNoiseSettings();
+  });
+}
+renderNoiseControls();
 $('#toggle-screen').onclick = toggleScreen;
 $('#screen-stop').onclick = () => stopScreenShare();
 // Full screen for the shared screen. iPhones only allow it on a video element, without our controls.
@@ -2028,6 +2163,19 @@ window.mirrorDebug = {
   },
   get camera() {
     return { spatial: state.spatial, vp9: state.vp9, unsupported: state.spatialUnsupported, retryAt: state.spatialRetryAt, encoding: state.videoSender?.getParameters().encodings[0] };
+  },
+  /** Total audio energy received on every audio receiver so far. */
+  async audioEnergy() {
+    if (!state.pc) return 0;
+    let total = 0;
+    (await state.pc.getStats()).forEach((s) => {
+      if (s.type === 'inbound-rtp' && s.kind === 'audio') total += s.totalAudioEnergy ?? 0;
+    });
+    return total;
+  },
+  get noise() {
+    const sent = state.audioSender?.track ?? null;
+    return { mode: noiseMode(), model: denoise.track ? denoise.model : null, sendingProcessed: Boolean(sent && sent === denoise.track), isolation: voiceIsolationOn() };
   },
   get remoteSdp() {
     return state.pc?.remoteDescription?.sdp ?? '';

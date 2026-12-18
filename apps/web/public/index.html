@@ -359,6 +359,24 @@
                     <span class="field-label">Speaker</span>
                     <select class="input device-select" data-kind="audiooutput"></select>
                   </label>
+                  <div class="field noise-field">
+                    <span class="field-label">Noise cancellation</span>
+                    <div class="theme-switch wide" role="group" aria-label="Noise cancellation">
+                      <button type="button" data-noise="off">Off</button>
+                      <button type="button" data-noise="standard">Standard</button>
+                      <button type="button" data-noise="strong">
+                        <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sparkles" /></svg>Strong
+                      </button>
+                    </div>
+                    <p class="hint noise-hint"></p>
+                  </div>
+                  <label class="switch voice-isolation" hidden>
+                    <span class="switch-text">
+                      <strong>Voice isolation</strong>
+                      <small>Also quiets other people talking near you, using your device's voice processing.</small>
+                    </span>
+                    <input type="checkbox" role="switch" class="voice-isolation-toggle" />
+                  </label>
                 </div>
               </div>
             </section>
@@ -943,6 +961,24 @@
             <label class="field">
               <span class="field-label">Camera</span>
               <select class="input device-select" data-kind="videoinput"></select>
+            </label>
+            <div class="field noise-field">
+              <span class="field-label">Noise cancellation</span>
+              <div class="theme-switch wide" role="group" aria-label="Noise cancellation">
+                <button type="button" data-noise="off">Off</button>
+                <button type="button" data-noise="standard">Standard</button>
+                <button type="button" data-noise="strong">
+                  <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sparkles" /></svg>Strong
+                </button>
+              </div>
+              <p class="hint noise-hint"></p>
+            </div>
+            <label class="switch voice-isolation" hidden>
+              <span class="switch-text">
+                <strong>Voice isolation</strong>
+                <small>Also quiets other people talking near you, using your device's voice processing.</small>
+              </span>
+              <input type="checkbox" role="switch" class="voice-isolation-toggle" />
             </label>
           </section>
           <section class="modal-section">
