@@ -1,0 +1,21 @@
+{
+  "name": "@mirror/client",
+  "version": "0.1.0",
+  "description": "Browser client SDK for Mirror: join rooms, publish local media, receive server-assigned tracks, screen share, chat, reactions and recording controls.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ]
+}

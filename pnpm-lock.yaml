@@ -60,6 +60,8 @@ importers:
         specifier: ^8.18.3
         version: 8.22.0
 
+  packages/client: {}
+
   packages/protocol: {}
 
 packages:
