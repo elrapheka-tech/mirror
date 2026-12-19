@@ -722,7 +722,10 @@
           </div>
           <p id="cal-error" class="error" role="alert"></p>
           <div id="cal-body" class="cal-body"></div>
-          <p class="hint cal-busy-note" id="cal-busy-note" hidden>Grey blocks are busy times from your connected calendar.</p>
+          <div class="cal-foot">
+            <span class="hint" id="cal-hint"></span>
+            <span class="hint cal-busy-note" id="cal-busy-note" hidden><i class="busy-swatch" aria-hidden="true"></i>Busy in your connected calendar</span>
+          </div>
         </div>
       </main>
 
@@ -735,51 +738,91 @@
           <p id="md-error" class="error" role="alert"></p>
           <article id="md-body" class="md" hidden>
             <header class="md-head">
-              <span class="md-badge" id="md-badge" hidden>Cancelled</span>
-              <h1 id="md-title"></h1>
-              <p id="md-when" class="md-when"></p>
-              <p id="md-repeats" class="md-repeats" hidden></p>
-              <p id="md-organizer" class="hint"></p>
+              <div class="md-date" id="md-date" aria-hidden="true"><small></small><b></b></div>
+              <div class="md-head-text">
+                <div class="md-status-row">
+                  <span class="md-status" id="md-status"></span>
+                </div>
+                <h1 id="md-title"></h1>
+                <p id="md-when" class="md-when"></p>
+                <p id="md-repeats" class="md-repeats" hidden>
+                  <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
+                  <span></span>
+                </p>
+              </div>
             </header>
             <div class="md-actions">
               <a id="md-join" class="btn btn-primary btn-lg" data-link>
                 <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#video" /></svg>
-                Join
+                <span id="md-join-label">Join</span>
               </a>
               <button type="button" id="md-copy" class="btn btn-lg">
                 <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#link" /></svg>
-                Copy link
+                <span>Copy link</span>
               </button>
               <span class="spacer"></span>
-              <button type="button" id="md-skip" class="btn" hidden>Skip this date</button>
-              <button type="button" id="md-edit" class="btn" hidden>Edit</button>
-              <button type="button" id="md-cancel" class="btn btn-danger-ghost" hidden>Cancel meeting</button>
+              <button type="button" id="md-edit" class="btn btn-lg" hidden>Edit</button>
+              <button type="button" id="md-cancel" class="btn btn-lg btn-danger-ghost" hidden>Cancel meeting</button>
             </div>
-            <p id="md-join-note" class="hint"></p>
-            <section class="md-section" id="md-rsvp" hidden>
-              <h2>Going?</h2>
-              <div class="segmented" role="group" aria-label="Your answer">
-                <button type="button" data-rsvp="accepted" aria-pressed="false">Yes</button>
-                <button type="button" data-rsvp="tentative" aria-pressed="false">Maybe</button>
-                <button type="button" data-rsvp="declined" aria-pressed="false">No</button>
+            <p id="md-join-note" class="flash" hidden></p>
+            <div class="md-layout">
+              <div class="md-main">
+                <section class="md-card md-rsvp" id="md-rsvp" hidden>
+                  <h2>Are you going?</h2>
+                  <div class="rsvp" role="group" aria-label="Your answer">
+                    <button type="button" data-rsvp="accepted" aria-pressed="false">
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#check" /></svg>Yes
+                    </button>
+                    <button type="button" data-rsvp="tentative" aria-pressed="false">Maybe</button>
+                    <button type="button" data-rsvp="declined" aria-pressed="false">
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#x" /></svg>No
+                    </button>
+                  </div>
+                </section>
+                <section class="md-card" id="md-desc-wrap" hidden>
+                  <h2>Details</h2>
+                  <p id="md-desc" class="md-desc"></p>
+                </section>
+                <section class="md-card" id="md-dates-wrap" hidden>
+                  <h2>Upcoming dates</h2>
+                  <ul id="md-dates" class="md-dates"></ul>
+                  <p id="md-skipped" class="hint" hidden></p>
+                </section>
               </div>
-            </section>
-            <section class="md-section" id="md-desc-wrap" hidden>
-              <h2>Details</h2>
-              <p id="md-desc" class="md-desc"></p>
-            </section>
-            <section class="md-section">
-              <h2 id="md-people-title">People</h2>
-              <ul id="md-people" class="people-list compact"></ul>
-            </section>
-            <section class="md-section">
-              <h2>Add to your calendar</h2>
-              <div class="md-add">
-                <a id="md-google" class="btn btn-sm" target="_blank" rel="noopener">Google Calendar</a>
-                <a id="md-outlook" class="btn btn-sm" target="_blank" rel="noopener">Outlook</a>
-                <a id="md-ics" class="btn btn-sm" download>Download .ics</a>
-              </div>
-            </section>
+              <aside class="md-side">
+                <section class="md-card">
+                  <div class="md-card-head">
+                    <h2 id="md-people-title">People</h2>
+                    <span class="hint" id="md-people-summary"></span>
+                  </div>
+                  <ul id="md-people" class="md-people"></ul>
+                </section>
+                <section class="md-card">
+                  <h2>Meeting link</h2>
+                  <div class="md-link">
+                    <code id="md-link" translate="no"></code>
+                    <button type="button" id="md-link-copy" class="icon-btn sm" aria-label="Copy link" title="Copy link">
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                    </button>
+                  </div>
+                  <p class="hint" id="md-guest-note"></p>
+                </section>
+                <section class="md-card">
+                  <h2>Add to your calendar</h2>
+                  <div class="md-add">
+                    <a id="md-google" class="md-add-row" target="_blank" rel="noopener">
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar" /></svg>Google Calendar
+                    </a>
+                    <a id="md-outlook" class="md-add-row" target="_blank" rel="noopener">
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar" /></svg>Outlook
+                    </a>
+                    <a id="md-ics" class="md-add-row" download>
+                      <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#download" /></svg>Apple Calendar or other (.ics)
+                    </a>
+                  </div>
+                </section>
+              </aside>
+            </div>
           </article>
         </div>
       </main>
@@ -888,107 +931,142 @@
     </div>
 
     <dialog id="schedule-dialog" class="modal schedule" aria-labelledby="schedule-title">
-      <form id="schedule-form" class="modal-body" novalidate>
-        <header class="modal-head">
-          <h2 id="schedule-title">Schedule a meeting</h2>
+      <form id="schedule-form" class="sc-form" novalidate>
+        <header class="sc-head">
+          <h2 id="schedule-title">New meeting</h2>
           <button type="button" class="icon-btn sm" data-close aria-label="Close" title="Close">
             <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#x" /></svg>
           </button>
         </header>
-        <label class="field">
-          <span class="field-label">Title</span>
-          <input id="sc-title" class="input input-lg" maxlength="200" required placeholder="Weekly sync" autocomplete="off" />
-        </label>
-        <div class="sc-when">
-          <label class="field">
-            <span class="field-label">Date</span>
-            <input id="sc-date" class="input" type="date" required />
-          </label>
-          <label class="field">
-            <span class="field-label">Start</span>
-            <input id="sc-time" class="input" type="time" step="300" required />
-          </label>
-          <label class="field">
-            <span class="field-label">Length</span>
-            <select id="sc-duration" class="input">
-              <option value="15">15 min</option>
-              <option value="30" selected>30 min</option>
-              <option value="45">45 min</option>
-              <option value="60">1 hour</option>
-              <option value="90">1 h 30</option>
-              <option value="120">2 hours</option>
-              <option value="180">3 hours</option>
-            </select>
-          </label>
-        </div>
-        <p class="hint" id="sc-zone"></p>
-        <div class="sc-repeat">
-          <label class="field">
-            <span class="field-label">Repeat</span>
-            <select id="sc-repeat" class="input">
-              <option value="">Does not repeat</option>
-              <option value="daily">Every day</option>
-              <option value="weekdays">Every weekday (Mon to Fri)</option>
-              <option value="weekly">Every week</option>
-              <option value="biweekly">Every 2 weeks</option>
-              <option value="monthly">Every month</option>
-            </select>
-          </label>
-          <div class="sc-repeat-more" id="sc-repeat-more" hidden>
-            <div class="weekdays" id="sc-days" role="group" aria-label="On these days" hidden>
-              <button type="button" data-day="1" aria-pressed="false" aria-label="Monday">M</button>
-              <button type="button" data-day="2" aria-pressed="false" aria-label="Tuesday">T</button>
-              <button type="button" data-day="3" aria-pressed="false" aria-label="Wednesday">W</button>
-              <button type="button" data-day="4" aria-pressed="false" aria-label="Thursday">T</button>
-              <button type="button" data-day="5" aria-pressed="false" aria-label="Friday">F</button>
-              <button type="button" data-day="6" aria-pressed="false" aria-label="Saturday">S</button>
-              <button type="button" data-day="0" aria-pressed="false" aria-label="Sunday">S</button>
-            </div>
-            <div class="sc-ends">
-              <label class="field">
-                <span class="field-label">Ends</span>
-                <select id="sc-ends" class="input">
-                  <option value="never">Never</option>
-                  <option value="until">On a date</option>
-                  <option value="count">After a number of times</option>
-                </select>
-              </label>
-              <label class="field" id="sc-until-wrap" hidden>
-                <span class="field-label">Last date</span>
-                <input id="sc-until" class="input" type="date" />
-              </label>
-              <label class="field" id="sc-count-wrap" hidden>
-                <span class="field-label">Times</span>
-                <input id="sc-count" class="input" type="number" min="1" max="1000" value="10" />
-              </label>
+        <div class="sc-scroll">
+          <label class="visually-hidden" for="sc-title">Title</label>
+          <input id="sc-title" class="sc-title" maxlength="200" required placeholder="Add a title" autocomplete="off" />
+
+          <div class="sc-row">
+            <svg class="icon sc-row-icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>
+            <div class="sc-row-body">
+              <div class="sc-when">
+                <label class="field">
+                  <span class="field-label">Date</span>
+                  <input id="sc-date" class="input" type="date" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">Starts</span>
+                  <input id="sc-time" class="input" type="time" step="300" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">Length</span>
+                  <select id="sc-duration" class="input">
+                    <option value="15">15 min</option>
+                    <option value="30" selected>30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">1 hour</option>
+                    <option value="90">1½ hours</option>
+                    <option value="120">2 hours</option>
+                    <option value="180">3 hours</option>
+                  </select>
+                </label>
+              </div>
+              <p class="sc-summary" id="sc-zone"></p>
             </div>
           </div>
-        </div>
-        <div class="field">
-          <label class="field-label" for="sc-invite">People</label>
-          <div class="chips" id="sc-chips">
-            <input id="sc-invite" class="chips-input" list="sc-people" placeholder="Name or email, then Enter" autocomplete="off" />
+
+          <div class="sc-row">
+            <svg class="icon sc-row-icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
+            <div class="sc-row-body">
+              <label class="visually-hidden" for="sc-repeat">Repeat</label>
+              <select id="sc-repeat" class="input">
+                <option value="">Does not repeat</option>
+                <option value="daily">Every day</option>
+                <option value="weekdays">Every weekday (Monday to Friday)</option>
+                <option value="weekly">Weekly</option>
+                <option value="biweekly">Every 2 weeks</option>
+                <option value="monthly">Monthly</option>
+              </select>
+              <div class="sc-repeat-more" id="sc-repeat-more" hidden>
+                <div class="sc-line" id="sc-days-line">
+                  <span class="sc-line-label">On</span>
+                  <div class="weekdays" id="sc-days" role="group" aria-label="On these days">
+                    <button type="button" data-day="1" aria-pressed="false" aria-label="Monday">M</button>
+                    <button type="button" data-day="2" aria-pressed="false" aria-label="Tuesday">T</button>
+                    <button type="button" data-day="3" aria-pressed="false" aria-label="Wednesday">W</button>
+                    <button type="button" data-day="4" aria-pressed="false" aria-label="Thursday">T</button>
+                    <button type="button" data-day="5" aria-pressed="false" aria-label="Friday">F</button>
+                    <button type="button" data-day="6" aria-pressed="false" aria-label="Saturday">S</button>
+                    <button type="button" data-day="0" aria-pressed="false" aria-label="Sunday">S</button>
+                  </div>
+                </div>
+                <div class="sc-line">
+                  <label class="sc-line-label" for="sc-ends">Ends</label>
+                  <div class="sc-ends">
+                    <select id="sc-ends" class="input input-sm">
+                      <option value="never">Never</option>
+                      <option value="until">On</option>
+                      <option value="count">After</option>
+                    </select>
+                    <span id="sc-until-wrap" hidden>
+                      <label class="visually-hidden" for="sc-until">Last date</label>
+                      <input id="sc-until" class="input input-sm" type="date" />
+                    </span>
+                    <span id="sc-count-wrap" class="sc-count" hidden>
+                      <label class="visually-hidden" for="sc-count">Number of times</label>
+                      <input id="sc-count" class="input input-sm" type="number" min="1" max="1000" value="10" />
+                      <span>times</span>
+                    </span>
+                  </div>
+                </div>
+                <p class="sc-summary" id="sc-repeat-summary"></p>
+              </div>
+            </div>
           </div>
-          <datalist id="sc-people"></datalist>
-          <p class="hint">Teammates and outside guests by email. Guests join by the link from 15 minutes before the start.</p>
+
+          <div class="sc-row">
+            <svg class="icon sc-row-icon" aria-hidden="true"><use href="/icons.svg#users" /></svg>
+            <div class="sc-row-body">
+              <label class="visually-hidden" for="sc-invite">People</label>
+              <div class="chips-wrap">
+                <div class="chips" id="sc-chips">
+                  <input
+                    id="sc-invite"
+                    class="chips-input"
+                    placeholder="Add teammates or guest emails"
+                    autocomplete="off"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="sc-suggest"
+                  />
+                </div>
+                <ul id="sc-suggest" class="suggest" role="listbox" hidden></ul>
+              </div>
+              <section class="sc-avail" id="sc-avail" hidden aria-label="Availability">
+                <div class="sc-avail-head">
+                  <span class="sc-avail-note" id="sc-avail-note"></span>
+                  <span class="hint">Click a free time to move the meeting there.</span>
+                </div>
+                <div id="sc-avail-rows" class="avail-rows"></div>
+              </section>
+            </div>
+          </div>
+
+          <div class="sc-row">
+            <svg class="icon sc-row-icon" aria-hidden="true"><use href="/icons.svg#file-text" /></svg>
+            <div class="sc-row-body">
+              <label class="visually-hidden" for="sc-desc">Details</label>
+              <textarea id="sc-desc" class="input" rows="3" maxlength="5000" placeholder="Add an agenda, links, or what to prepare"></textarea>
+            </div>
+          </div>
+          <p id="sc-error" class="error" role="alert" tabindex="-1"></p>
         </div>
-        <section class="sc-avail" id="sc-avail" hidden aria-label="Availability">
-          <div class="sc-avail-head"><strong>Availability</strong><span class="hint" id="sc-avail-note"></span></div>
-          <div id="sc-avail-rows"></div>
-        </section>
-        <label class="field">
-          <span class="field-label">Details <span class="hint">(optional)</span></span>
-          <textarea id="sc-desc" class="input" rows="3" maxlength="5000" placeholder="Agenda, links, what to prepare"></textarea>
-        </label>
-        <label class="check">
-          <input type="checkbox" id="sc-notify" checked />
-          <span id="sc-notify-label">Email the invitation</span>
-        </label>
-        <p id="sc-error" class="error" role="alert" tabindex="-1"></p>
-        <div class="modal-actions">
+        <footer class="sc-foot">
+          <label class="check">
+            <input type="checkbox" id="sc-notify" checked />
+            <span id="sc-notify-label">Email the invitation</span>
+          </label>
+          <span class="spacer"></span>
           <button type="button" class="btn" data-close>Cancel</button>
           <button type="submit" id="sc-submit" class="btn btn-primary">Schedule</button>
-        </div>
+        </footer>
       </form>
     </dialog>
 
