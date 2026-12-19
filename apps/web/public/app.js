@@ -1834,9 +1834,9 @@ function rememberRoom(room) {
 // ---------- pages ----------
 
 const ROOM_PATH = /^\/([A-Za-z0-9_-]{1,48})$/;
-const VIEWS = ['home', 'prejoin', 'settings', 'left', 'signin', 'setup', 'invite', 'recordings', 'recording'];
+const VIEWS = ['home', 'prejoin', 'settings', 'left', 'signin', 'setup', 'invite', 'recordings', 'recording', 'meetings', 'meeting'];
 /** Paths that are pages, not meeting codes. */
-const RESERVED = new Set(['settings', 'admin', 'signin', 'setup', 'invite', 'recordings']);
+const RESERVED = new Set(['settings', 'admin', 'signin', 'setup', 'invite', 'recordings', 'meetings']);
 
 /** Who is signed in; pages.js reads it as window.mirrorAuth. */
 let auth = { user: null, setupNeeded: false, setupNeedsKey: false };
@@ -1861,7 +1861,7 @@ function showView(view) {
 }
 
 function navigate(path) {
-  if (path !== `${location.pathname}${location.hash}`) history.pushState(null, '', path);
+  if (path !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, '', path);
   route();
 }
 
@@ -1954,6 +1954,20 @@ function route() {
     const next = new URLSearchParams(location.search).get('next');
     history.replaceState(null, '', next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
     route();
+    return;
+  }
+  if (path === '/meetings') {
+    document.title = 'Meetings · Mirror';
+    stopPreview();
+    showView('meetings');
+    return;
+  }
+  const meetingId = /^\/meetings\/([0-9a-f-]{36})$/.exec(path)?.[1];
+  if (meetingId) {
+    document.title = 'Meeting · Mirror';
+    stopPreview();
+    showView('meeting');
+    window.dispatchEvent(new CustomEvent('mirror:meeting', { detail: meetingId }));
     return;
   }
   if (path === '/recordings') {
@@ -2133,7 +2147,7 @@ document.addEventListener('click', (event) => {
   const url = new URL(link.href);
   if (url.origin !== location.origin) return;
   event.preventDefault();
-  navigate(`${url.pathname}${url.hash}`);
+  navigate(`${url.pathname}${url.search}${url.hash}`);
 });
 window.addEventListener('popstate', () => route());
 window.addEventListener('mirror:navigate', (event) => navigate(event.detail));

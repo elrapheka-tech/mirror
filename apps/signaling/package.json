@@ -10,6 +10,9 @@
   "dependencies": {
     "@mirror/egress": "workspace:*",
     "@mirror/protocol": "workspace:*",
+    "imapflow": "2.12.2",
+    "mailparser": "3.15.2",
+    "nodemailer": "10.6.3",
     "ws": "^8.18.3"
   }
 }

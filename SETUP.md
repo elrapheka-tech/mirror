@@ -71,7 +71,10 @@ Copy `.env.example` to `.env`. `pnpm dev` loads it. An empty value means the def
 | `JWT_SECRET` | generated | HMAC secret for room tokens and session cookies. If unset, a random one is made on first start and kept in `SECRET_FILE` |
 | `SECRET_FILE` | `data/secret.key` | Where the generated secret is kept |
 | `ACCOUNTS_FILE` | `data/accounts.json` | Accounts (scrypt password hashes) and pending invites, readable by the server user only |
-| `SETTINGS_FILE` | `data/settings.json` | Saved admin settings, including whether recording is allowed |
+| `SETTINGS_FILE` | `data/settings.json` | Saved admin settings: recording, AI, email, and calendar apps |
+| `MEETINGS_FILE` | `data/meetings.json` | Scheduled meetings |
+| `CALENDAR_SYNC_FILE` | `data/calendar-sync.json` | Google and Microsoft calendar connections (refresh tokens), readable by the server user only |
+| `PUBLIC_URL` | taken from each request | This server's address for links in emails and calendar feeds, e.g. `https://meet.example.com`. Set it if a proxy does not pass `X-Forwarded-Host` |
 | `ICE_SERVERS` | `[]` | JSON array of extra RTCIceServer objects handed to the browser |
 | `TURN_ENABLED` | `true` in docker compose, `false` otherwise | Run and announce the TURN relay. See [TURN relay](#turn-relay) |
 | `TURN_SECRET` | generated | Secret shared with the `turn` service. Unset: generated into `TURN_SECRET_FILE` |
@@ -161,6 +164,16 @@ Default model names change as providers release new ones; set the model explicit
 
 `pnpm cleanup` uploads every finalized recording once, ignoring the clock.
 
+## Scheduling and calendars
+
+Members schedule meetings from the home page or **Meetings**. A scheduled meeting keeps one link; guests can join it from 15 minutes before the start until 30 minutes after the end, without waiting for a member.
+
+- **Calendar apps, no setup:** each meeting page has Add to Google Calendar, Add to Outlook, and a `.ics` download, and Settings > Calendar has a private subscription address for Google, Outlook, or Apple Calendar.
+- **Repeating meetings:** daily, every weekday, weekly on chosen days, every two weeks, or monthly; ending never, on a date, or after a number of times. A series keeps its local time in the organizer's time zone across daylight-saving changes, and one date can be skipped without touching the rest. Calendar files, feeds, emails, and Google and Microsoft sync all carry the repeat.
+- **Email invitations:** an admin enters an SMTP server under Settings > Server > Email (your domain's mail server, or a service such as SendGrid, Mailgun, or Amazon SES). Invitees then get an invitation with the meeting attached, so it appears in their calendar; changes and cancellations follow. Each invitation has Yes / Maybe / No links, signed for that person, so anyone (outside guests too) can answer without an account.
+- **Accept and decline in calendar apps (optional):** those buttons email a reply to the meeting's organizer address. To have Mirror record them, give it a mailbox of its own under Settings > Server > Email > Replies from calendar apps (an address such as `meeting-replies@example.com`, with its IMAP server and password). Invitations then name that mailbox as the organizer's address, with the organizer's name, and Mirror reads it every minute, marking the calendar replies as read. A reply only counts when it comes from the address it answers for. Typed replies still go to the organizer (Reply-To). Without the mailbox, calendar-app replies reach the organizer by email only.
+- **Google and Microsoft calendars:** an admin registers one OAuth app per provider and pastes its client ID and secret under Settings > Server; the page shows the redirect URI to register. People then connect their own calendar under Settings > Calendar: their Mirror meetings are written into it, and their busy times show when someone schedules with them. Google: create an OAuth client (Web application) in Google Cloud Console and enable the Google Calendar API. Microsoft: register an app in Microsoft Entra for any organization and personal accounts, with the Calendars.ReadWrite and User.Read permissions.
+
 ## HTTP API
 
 | Method and path | Auth | Purpose |
@@ -179,6 +192,17 @@ Default model names change as providers release new ones; set the model explicit
 | `DELETE /api/recordings/:id` | admin | Deletes a finished recording from the server |
 | `GET /rooms/:room` | none | Who is in a meeting, and whether guests may join yet |
 | `POST /tokens` | member, or guest for an open meeting | Body `{ room, name }`. Scripts with `API_KEY` may also pass `identity`, `ttlSec`, `canPublish`, `canSubscribe` |
+| `GET /api/meetings?from=&to=` | member | Meetings you organize or are invited to, in a time range (ms): one entry per occurrence, `startsAt` being that occurrence's start (`seriesStartsAt` the first), and `repeats` a description or `""` |
+| `POST /api/meetings` | member | Body `{ title, startsAt, durationMin, timeZone, invitees: [emails], description, notify, recurrence }`; `recurrence` is `null` or `{ freq: "daily" \| "weekly" \| "monthly", interval, byDay: [0-6, Sunday = 0], until (ms) \| count }` |
+| `POST /api/meetings/:id/skip` | organizer or admin | Body `{ start }`: skips one occurrence of a repeating meeting |
+| `GET`, `PATCH`, `DELETE /api/meetings/:id` | invited (read), organizer or admin (change, cancel) | One meeting, with its link and add-to-calendar links. `?notify=false` on `DELETE` skips emails |
+| `POST /api/meetings/:id/respond` | invitee | Body `{ response: "accepted" \| "tentative" \| "declined" }` |
+| `GET /api/meetings/:id/ics` | invited | The meeting as an `.ics` file |
+| `GET /api/calendar` | member | Your feed address, connected calendars, and whether email is on |
+| `GET /api/calendar/busy?from=&to=&emails=` | member | Busy times per address; `null` when unknown (not a member, or no calendar) |
+| `GET /calendar/:token.ics` | the token | Your private calendar feed |
+| `GET`, `POST /answer/:meeting/:address/:signature` | the signed link | The Yes / Maybe / No page from an invitation email; only the `POST` records an answer |
+| `GET /oauth/google/start`, `/oauth/microsoft/start` | member | Connects a calendar |
 | `GET /stats` | member | Rooms, projected Mbps, worker counters, free disk |
 | `GET /admin/settings` | admin | Current settings and how many rooms are recording |
 | `PUT /admin/settings` | admin | Body `{ "recordingEnabled": true }` or `false` |

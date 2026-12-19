@@ -19,6 +19,8 @@ interface UserRecord {
   passwordHash: string;
   sessionVersion: number;
   createdAt: number;
+  /** Secret in the user's calendar feed URL; made on first use, replaceable. */
+  calendarToken?: string;
 }
 
 interface InviteRecord {
@@ -286,6 +288,43 @@ export class AccountStore {
   }
 
   // ---------- admin ----------
+
+  /** The account with this email, if any (for matching meeting invitees). */
+  findByEmail(email: string): PublicUser | null {
+    const user = this.byEmail(email.trim().toLowerCase());
+    return user ? toPublic(user) : null;
+  }
+
+  findById(id: string): PublicUser | null {
+    const user = this.byId(id);
+    return user ? toPublic(user) : null;
+  }
+
+  /** The token in this user's private calendar feed URL, made on first use. */
+  async calendarToken(userId: string): Promise<string> {
+    const user = this.byId(userId);
+    if (!user) throw new AccountError('No such account.', 404);
+    if (!user.calendarToken) {
+      user.calendarToken = randomBytes(24).toString('base64url');
+      await this.save();
+    }
+    return user.calendarToken;
+  }
+
+  /** Replaces the feed token, so an old feed URL that leaked stops working. */
+  async resetCalendarToken(userId: string): Promise<string> {
+    const user = this.byId(userId);
+    if (!user) throw new AccountError('No such account.', 404);
+    user.calendarToken = randomBytes(24).toString('base64url');
+    await this.save();
+    return user.calendarToken;
+  }
+
+  userForCalendarToken(token: string): PublicUser | null {
+    if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) return null;
+    const user = this.data.users.find((u) => u.calendarToken && u.calendarToken === token);
+    return user ? toPublic(user) : null;
+  }
 
   users(): PublicUser[] {
     return this.data.users.map(toPublic).sort((a, b) => a.createdAt - b.createdAt);

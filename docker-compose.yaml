@@ -34,6 +34,9 @@ services:
       TURN_ENABLED: ${TURN_ENABLED:-true}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_URLS: ${TURN_URLS:-}
+      # This server's address in invitation emails and calendar feeds, e.g.
+      # https://meet.example.com. Unset: taken from each request (X-Forwarded-Host behind a proxy).
+      PUBLIC_URL: ${PUBLIC_URL:-}
     ports:
       - '${MIRROR_HTTP_PORT:-7880}:7880/tcp'
       - '40000-40015:40000-40015/udp'

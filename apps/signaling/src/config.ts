@@ -14,6 +14,11 @@ export interface SignalingConfig {
   adminApiKey: string | null;
   settingsFile: string;
   accountsFile: string;
+  meetingsFile: string;
+  /** Calendar connections (OAuth tokens) for Google and Microsoft sync. */
+  calendarSyncFile: string;
+  /** This server's public address for links in emails and calendar files, e.g. https://meet.example.com. Empty: taken from each request. */
+  publicUrl: string;
   /** Where a generated signing secret is kept when JWT_SECRET is not set. */
   secretFile: string;
   jwtSecret: string;
@@ -119,6 +124,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SignalingConfi
     adminApiKey: env.ADMIN_API_KEY ? env.ADMIN_API_KEY : null,
     settingsFile: path.resolve(repoRoot, str(env, 'SETTINGS_FILE', 'data/settings.json')),
     accountsFile: path.resolve(repoRoot, str(env, 'ACCOUNTS_FILE', 'data/accounts.json')),
+    meetingsFile: path.resolve(repoRoot, str(env, 'MEETINGS_FILE', 'data/meetings.json')),
+    calendarSyncFile: path.resolve(repoRoot, str(env, 'CALENDAR_SYNC_FILE', 'data/calendar-sync.json')),
+    publicUrl: str(env, 'PUBLIC_URL', '').replace(/\/+$/, ''),
     secretFile: path.resolve(repoRoot, str(env, 'SECRET_FILE', 'data/secret.key')),
     jwtSecret,
     jwtSecretIsDefault: jwtSecret === DEV_SECRET,

@@ -131,6 +131,21 @@ Server to client: `joined`, `participantJoined`, `participantLeft`, `slots`, `sp
 - `POST /api/recordings/:id/transcribe` queues a transcript for an existing recording.
 - Worker stats gain optional `delayLimited` and `twccFeedback`.
 
+**2026-12-19 (later)**
+
+- Repeating meetings. `GET /api/meetings` now lists one entry per occurrence in the range:
+  `startsAt` is that occurrence's start, with new `seriesStartsAt` and `repeats` (a description,
+  `""` for a one-off). One-off meetings are listed as before. Meeting details gain `recurrence`,
+  `skipped` (start times), and `nextStart`. New `POST /api/meetings/:id/skip`.
+- Guests may join from 15 minutes before any occurrence of a repeating meeting.
+
+**2026-12-19**
+
+- Scheduling over HTTP: `/api/meetings`, `/api/calendar`, the private feed `/calendar/:token.ics`
+  (see [SETUP.md](../SETUP.md#http-api)). A guest token (`POST /tokens` without a session) is now
+  also granted for a meeting scheduled to start within 15 minutes, until 30 minutes after it
+  ends; `GET /rooms/:room` reports `open: true` then.
+
 **2026-12-18**
 
 - `slots` gains `paused` (one boolean per video slot). Absent from older servers: treat as all

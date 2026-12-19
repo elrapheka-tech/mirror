@@ -26,11 +26,49 @@ export interface AiProviderSetting {
   baseUrl?: string;
 }
 
+/** Outgoing mail for meeting invitations. */
+export interface EmailSetting {
+  host: string;
+  port: number;
+  /** "tls" connects encrypted (usually 465), "starttls" upgrades (usually 587), "none" never encrypts. */
+  security: 'tls' | 'starttls' | 'none';
+  username: string;
+  password: string;
+  /** The From address, e.g. "Mirror <meetings@example.com>". */
+  from: string;
+  /**
+   * A mailbox Mirror reads over IMAP for accept and decline replies from calendar apps. When set,
+   * invitations name it as the organizer's address (with the organizer's name). Null: replies
+   * go to the organizer personally and Mirror does not see them.
+   */
+  replies: ReplyMailbox | null;
+}
+
+export interface ReplyMailbox {
+  /** The address replies are sent to, e.g. meetings-replies@example.com. */
+  address: string;
+  host: string;
+  port: number;
+  /** "tls" connects encrypted (usually 993), "starttls" upgrades (usually 143). */
+  security: 'tls' | 'starttls';
+  username: string;
+  password: string;
+}
+
+/** An OAuth app registered with Google or Microsoft, for calendar sync. */
+export interface CalendarAppSetting {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface Settings {
   /** Whether participants may start recording. Recordings already running are not stopped. */
   recordingEnabled: boolean;
   /** Null turns the step off. Notes need transcription. */
   ai: { transcribe: AiProviderSetting | null; notes: AiProviderSetting | null };
+  /** Null: no email is sent. */
+  email: EmailSetting | null;
+  calendarApps: { google: CalendarAppSetting | null; microsoft: CalendarAppSetting | null };
 }
 
 /** What browsers see: everything except the keys. */
@@ -39,6 +77,16 @@ export interface PublicSettings {
   ai: {
     transcribe: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean; hasPassword: boolean }) | null;
     notes: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean; hasPassword: boolean }) | null;
+  };
+  email:
+    | (Omit<EmailSetting, 'password' | 'replies'> & {
+        hasPassword: boolean;
+        replies: (Omit<ReplyMailbox, 'password'> & { hasPassword: boolean }) | null;
+      })
+    | null;
+  calendarApps: {
+    google: { clientId: string; hasSecret: boolean } | null;
+    microsoft: { clientId: string; hasSecret: boolean } | null;
   };
 }
 
@@ -49,6 +97,59 @@ export interface SettingsPatch {
     transcribe?: Partial<AiProviderSetting> | null;
     notes?: Partial<AiProviderSetting> | null;
   };
+  /** Null turns email off; a password left out keeps the saved one. */
+  email?: (Partial<Omit<EmailSetting, 'replies'>> & { replies?: Partial<ReplyMailbox> | null }) | null;
+  /** Per provider: null removes it; a secret left out keeps the saved one. */
+  calendarApps?: { google?: Partial<CalendarAppSetting> | null; microsoft?: Partial<CalendarAppSetting> | null };
+}
+
+function cleanReplies(next: Partial<ReplyMailbox>, saved: ReplyMailbox | null): ReplyMailbox {
+  const address = String(next.address ?? saved?.address ?? '').trim().toLowerCase();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address)) throw new Error('Enter the reply address, such as meeting-replies@example.com.');
+  const host = String(next.host ?? saved?.host ?? '').trim();
+  if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('Enter the IMAP server, such as imap.example.com.');
+  const security = (next.security ?? saved?.security ?? 'tls') as ReplyMailbox['security'];
+  if (!['tls', 'starttls'].includes(security)) throw new Error('IMAP security must be tls or starttls.');
+  const port = Number(next.port ?? saved?.port ?? (security === 'tls' ? 993 : 143));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The IMAP port must be a number from 1 to 65535.');
+  const username = String(next.username ?? saved?.username ?? address).trim();
+  const samePlace = saved && saved.host === host && saved.username === username;
+  const password = next.password !== undefined ? String(next.password) : samePlace ? saved.password : '';
+  if (!password) throw new Error('Enter the password of the reply mailbox.');
+  return { address, host, port, security, username, password };
+}
+
+function cleanEmail(
+  next: Partial<Omit<EmailSetting, 'replies'>> & { replies?: Partial<ReplyMailbox> | null },
+  saved: EmailSetting | null,
+): EmailSetting {
+  const host = String(next.host ?? saved?.host ?? '').trim();
+  if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('Enter the mail server, such as smtp.example.com.');
+  const security = (next.security ?? saved?.security ?? 'starttls') as EmailSetting['security'];
+  if (!['tls', 'starttls', 'none'].includes(security)) throw new Error('Security must be tls, starttls, or none.');
+  const port = Number(next.port ?? saved?.port ?? (security === 'tls' ? 465 : 587));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The port must be a number from 1 to 65535.');
+  const from = String(next.from ?? saved?.from ?? '').trim();
+  if (!/@/.test(from)) throw new Error('Enter the From address, such as Mirror <meetings@example.com>.');
+  const username = String(next.username ?? saved?.username ?? '').trim();
+  const samePlace = saved && saved.host === host && saved.username === username;
+  const password = next.password !== undefined ? String(next.password) : samePlace ? saved.password : '';
+  const replies =
+    next.replies === undefined
+      ? (saved?.replies ?? null)
+      : next.replies === null
+        ? null
+        : cleanReplies(next.replies, saved?.replies ?? null);
+  return { host, port, security, username, password, from, replies };
+}
+
+function cleanCalendarApp(name: string, next: Partial<CalendarAppSetting>, saved: CalendarAppSetting | null): CalendarAppSetting {
+  const clientId = String(next.clientId ?? saved?.clientId ?? '').trim();
+  if (!clientId) throw new Error(`Enter the ${name} client ID.`);
+  const clientSecret =
+    next.clientSecret !== undefined ? String(next.clientSecret).trim() : saved?.clientId === clientId ? saved.clientSecret : '';
+  if (!clientSecret) throw new Error(`Enter the ${name} client secret.`);
+  return { clientId, clientSecret };
 }
 
 function hide(p: AiProviderSetting | null) {
@@ -119,9 +220,13 @@ export class SettingsStore {
   private file: string;
   private current: Settings;
 
-  constructor(file: string, defaults: Settings) {
+  constructor(file: string, defaults: Omit<Settings, 'email' | 'calendarApps'> & Partial<Settings>) {
     this.file = file;
-    this.current = structuredClone(defaults);
+    this.current = {
+      email: null,
+      calendarApps: { google: null, microsoft: null },
+      ...structuredClone(defaults),
+    };
   }
 
   /** Loads the saved file; missing file means "use the env defaults". */
@@ -132,6 +237,13 @@ export class SettingsStore {
       if (saved.ai && typeof saved.ai === 'object') {
         if ('transcribe' in saved.ai) this.current.ai.transcribe = saved.ai.transcribe ?? null;
         if ('notes' in saved.ai) this.current.ai.notes = saved.ai.notes ?? null;
+      }
+      if ('email' in saved) this.current.email = saved.email ? { ...saved.email, replies: saved.email.replies ?? null } : null;
+      if (saved.calendarApps && typeof saved.calendarApps === 'object') {
+        this.current.calendarApps = {
+          google: saved.calendarApps.google ?? null,
+          microsoft: saved.calendarApps.microsoft ?? null,
+        };
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -148,6 +260,21 @@ export class SettingsStore {
     return {
       recordingEnabled: this.current.recordingEnabled,
       ai: { transcribe: hide(this.current.ai.transcribe), notes: hide(this.current.ai.notes) },
+      email: this.current.email
+        ? (({ password, replies, ...rest }) => ({
+            ...rest,
+            hasPassword: Boolean(password),
+            replies: replies ? (({ password: p, ...r }) => ({ ...r, hasPassword: Boolean(p) }))(replies) : null,
+          }))(this.current.email)
+        : null,
+      calendarApps: {
+        google: this.current.calendarApps.google
+          ? { clientId: this.current.calendarApps.google.clientId, hasSecret: true }
+          : null,
+        microsoft: this.current.calendarApps.microsoft
+          ? { clientId: this.current.calendarApps.microsoft.clientId, hasSecret: true }
+          : null,
+      },
     };
   }
 
@@ -197,6 +324,19 @@ export class SettingsStore {
           patch.ai.notes === null
             ? null
             : cleanProvider('notes', NOTES_PROVIDERS, patch.ai.notes, this.current.ai.notes, transcribeKey);
+      }
+    }
+    if (patch.email !== undefined) {
+      next.email = patch.email === null ? null : cleanEmail(patch.email, this.current.email);
+    }
+    if (patch.calendarApps) {
+      for (const [key, name] of [
+        ['google', 'Google'],
+        ['microsoft', 'Microsoft'],
+      ] as const) {
+        const change = patch.calendarApps[key];
+        if (change === undefined) continue;
+        next.calendarApps[key] = change === null ? null : cleanCalendarApp(name, change, this.current.calendarApps[key]);
       }
     }
     await mkdir(path.dirname(this.file), { recursive: true });

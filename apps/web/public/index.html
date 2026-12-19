@@ -23,6 +23,10 @@
         </a>
         <span class="spacer"></span>
         <span class="appbar-clock" id="appbar-clock" aria-hidden="true"></span>
+        <a class="appbar-link" id="appbar-meetings" href="/meetings" data-link hidden>
+          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar" /></svg>
+          <span>Meetings</span>
+        </a>
         <a class="appbar-link" id="appbar-recordings" href="/recordings" data-link hidden>
           <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#film" /></svg>
           <span>Recordings</span>
@@ -66,6 +70,17 @@
               </form>
             </div>
             <p id="code-error" class="error" role="alert"></p>
+            <section class="upcoming" id="upcoming" aria-labelledby="upcoming-title" hidden>
+              <div class="upcoming-head">
+                <h2 id="upcoming-title">Upcoming</h2>
+                <button type="button" class="btn btn-sm" data-schedule>
+                  <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar-plus" /></svg>
+                  Schedule
+                </button>
+              </div>
+              <ul id="upcoming-list"></ul>
+              <a class="upcoming-all" href="/meetings" data-link>All meetings</a>
+            </section>
             <section class="recent" id="recent" aria-labelledby="recent-title" hidden>
               <h2 id="recent-title">Recent meetings</h2>
               <ul id="recent-list"></ul>
@@ -278,6 +293,9 @@
             <a href="#appearance">
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>Appearance
             </a>
+            <a href="#calendar">
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar" /></svg>Calendar
+            </a>
             <a href="#team" data-admin hidden>
               <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#users" /></svg>People
             </a>
@@ -399,6 +417,45 @@
                   <span class="theme-thumb dark"><i></i><i></i></span>
                   <span>Dark</span>
                 </button>
+              </div>
+            </section>
+
+            <section id="calendar" class="settings-section">
+              <header>
+                <h2>Calendar</h2>
+                <p>Get your Mirror meetings in the calendar you already use.</p>
+              </header>
+              <p id="cal-flash" class="flash" role="status" hidden></p>
+              <div class="settings-card stack">
+                <div class="card-title">
+                  <span class="card-icon" aria-hidden="true"><svg class="icon sm"><use href="/icons.svg#calendar" /></svg></span>
+                  <div>
+                    <strong>Connect your calendar</strong>
+                    <p class="hint">Mirror meetings appear in it on their own, and people scheduling with you see when you are busy. Only busy times are shared, not what the events are.</p>
+                  </div>
+                </div>
+                <ul class="connect-list" id="connect-list"></ul>
+                <p class="hint" id="connect-none" hidden>An admin can turn on Google and Microsoft calendars under Server.</p>
+              </div>
+              <div class="settings-card stack">
+                <div class="card-title">
+                  <span class="card-icon" aria-hidden="true"><svg class="icon sm"><use href="/icons.svg#link" /></svg></span>
+                  <div>
+                    <strong>Subscribe from any calendar app</strong>
+                    <p class="hint">Add this address as a calendar subscription in Google Calendar ("From URL"), Outlook ("Subscribe from web"), or Apple Calendar. Keep it private: anyone with it can see your meetings.</p>
+                  </div>
+                </div>
+                <div class="invite-result">
+                  <input id="feed-url" class="input" readonly aria-label="Calendar feed address" />
+                  <button type="button" id="feed-copy" class="btn">
+                    <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#copy" /></svg>
+                    Copy
+                  </button>
+                </div>
+                <div class="ai-actions">
+                  <button type="button" id="feed-reset" class="btn btn-sm">Make a new address</button>
+                  <span class="hint">The old one stops working.</span>
+                </div>
               </div>
             </section>
 
@@ -541,8 +598,189 @@
                 <p id="ai-locked" class="hint">Only admins can change these settings.</p>
                 <p id="ai-error" class="error" role="alert"></p>
               </form>
+
+              <form id="email-form" class="settings-card stack">
+                <div class="card-title">
+                  <span class="card-icon" aria-hidden="true"><svg class="icon sm"><use href="/icons.svg#mail" /></svg></span>
+                  <div>
+                    <strong>Email</strong>
+                    <p class="hint">Sends meeting invitations, updates, and cancellations, with the meeting attached so it lands in people's calendars. Use your domain's mail server or a sending service.</p>
+                  </div>
+                </div>
+                <div class="ai-row">
+                  <label class="field"><span class="field-label">Server</span><input id="em-host" class="input" placeholder="smtp.example.com" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span class="field-label">Security</span>
+                    <select id="em-security" class="input">
+                      <option value="starttls">STARTTLS (587)</option>
+                      <option value="tls">TLS (465)</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+                  <label class="field"><span class="field-label">Port</span><input id="em-port" class="input" inputmode="numeric" placeholder="587" autocomplete="off" /></label>
+                </div>
+                <div class="ai-row">
+                  <label class="field"><span class="field-label">User name</span><input id="em-user" class="input" autocomplete="off" spellcheck="false" /></label>
+                  <label class="field"><span class="field-label">Password</span><input id="em-pass" class="input" type="password" autocomplete="new-password" /></label>
+                  <label class="field wide"><span class="field-label">From</span><input id="em-from" class="input" placeholder="Mirror &lt;meetings@example.com&gt;" autocomplete="off" /></label>
+                </div>
+                <div class="app-block">
+                  <strong>Replies from calendar apps <span class="hint">(optional)</span></strong>
+                  <p class="hint">When someone presses Accept or Decline in Gmail, Outlook, or Apple Calendar, the reply goes to the meeting's organizer address. Give Mirror a mailbox of its own to read, and invitations use it as that address, with the organizer's name, so every answer shows up in Mirror. Without one, those replies go to the organizer by email; the Yes / Maybe / No links in each invitation work either way.</p>
+                  <div class="ai-row">
+                    <label class="field wide"><span class="field-label">Reply address</span><input id="em-r-address" class="input" placeholder="meeting-replies@example.com" autocomplete="off" spellcheck="false" /></label>
+                  </div>
+                  <div class="ai-row">
+                    <label class="field"><span class="field-label">IMAP server</span><input id="em-r-host" class="input" placeholder="imap.example.com" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field"><span class="field-label">Security</span>
+                      <select id="em-r-security" class="input">
+                        <option value="tls">TLS (993)</option>
+                        <option value="starttls">STARTTLS (143)</option>
+                      </select>
+                    </label>
+                    <label class="field"><span class="field-label">Port</span><input id="em-r-port" class="input" inputmode="numeric" placeholder="993" autocomplete="off" /></label>
+                  </div>
+                  <div class="ai-row">
+                    <label class="field"><span class="field-label">User name</span><input id="em-r-user" class="input" placeholder="the reply address" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field"><span class="field-label">Password</span><input id="em-r-pass" class="input" type="password" autocomplete="new-password" /></label>
+                  </div>
+                  <p class="hint">Use a mailbox only for this: Mirror marks the calendar replies in it as read. Leave the address empty to turn this off.</p>
+                </div>
+                <div class="ai-actions">
+                  <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                  <button type="button" id="em-test" class="btn btn-sm">Send a test</button>
+                  <button type="button" id="em-off" class="btn btn-sm btn-danger-ghost">Turn off</button>
+                  <span id="em-status" class="hint" role="status"></span>
+                </div>
+                <p id="em-error" class="error" role="alert"></p>
+              </form>
+
+              <form id="apps-form" class="settings-card stack">
+                <div class="card-title">
+                  <span class="card-icon" aria-hidden="true"><svg class="icon sm"><use href="/icons.svg#calendar" /></svg></span>
+                  <div>
+                    <strong>Google and Microsoft calendars</strong>
+                    <p class="hint">Lets people connect their own calendar under Settings > Calendar. Register an OAuth app once with each provider and paste its client ID and secret here.</p>
+                  </div>
+                </div>
+                <div class="app-block">
+                  <strong class="card-heading">Google</strong>
+                  <p class="hint">In Google Cloud Console: create an OAuth client (Web application), enable the Google Calendar API, and add this redirect URI:</p>
+                  <code class="redirect" id="redirect-google"></code>
+                  <div class="ai-row">
+                    <label class="field wide"><span class="field-label">Client ID</span><input id="app-g-id" class="input" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field wide"><span class="field-label">Client secret</span><input id="app-g-secret" class="input" type="password" autocomplete="off" /></label>
+                  </div>
+                </div>
+                <div class="app-block">
+                  <strong class="card-heading">Microsoft</strong>
+                  <p class="hint">In Microsoft Entra: register an app for accounts in any organization and personal Microsoft accounts, add a Web redirect URI, and grant Calendars.ReadWrite and User.Read:</p>
+                  <code class="redirect" id="redirect-microsoft"></code>
+                  <div class="ai-row">
+                    <label class="field wide"><span class="field-label">Client ID</span><input id="app-m-id" class="input" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field wide"><span class="field-label">Client secret</span><input id="app-m-secret" class="input" type="password" autocomplete="off" /></label>
+                  </div>
+                </div>
+                <div class="ai-actions">
+                  <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                  <span id="apps-status" class="hint" role="status"></span>
+                </div>
+                <p id="apps-error" class="error" role="alert"></p>
+              </form>
             </section>
           </div>
+        </div>
+      </main>
+
+      <main id="view-meetings" class="view meetings" hidden>
+        <div class="page wide">
+          <header class="page-head">
+            <div>
+              <h1>Meetings</h1>
+              <p class="page-lede">Meetings you organize or are invited to.</p>
+            </div>
+            <button type="button" class="btn btn-primary" data-schedule>
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#calendar-plus" /></svg>
+              Schedule meeting
+            </button>
+          </header>
+          <div class="cal-bar">
+            <div class="cal-nav">
+              <button type="button" id="cal-today" class="btn btn-sm">Today</button>
+              <button type="button" id="cal-prev" class="icon-btn sm" aria-label="Previous" title="Previous">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#chevron-left" /></svg>
+              </button>
+              <button type="button" id="cal-next" class="icon-btn sm" aria-label="Next" title="Next">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#chevron-right" /></svg>
+              </button>
+              <h2 id="cal-title" aria-live="polite"></h2>
+            </div>
+            <div class="segmented" role="group" aria-label="Calendar view">
+              <button type="button" data-cal-view="agenda" aria-pressed="true">Agenda</button>
+              <button type="button" data-cal-view="week" aria-pressed="false">Week</button>
+              <button type="button" data-cal-view="month" aria-pressed="false">Month</button>
+            </div>
+          </div>
+          <p id="cal-error" class="error" role="alert"></p>
+          <div id="cal-body" class="cal-body"></div>
+          <p class="hint cal-busy-note" id="cal-busy-note" hidden>Grey blocks are busy times from your connected calendar.</p>
+        </div>
+      </main>
+
+      <main id="view-meeting" class="view meeting" hidden>
+        <div class="page">
+          <a class="back-link" href="/meetings" data-link>
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#arrow-left" /></svg>
+            All meetings
+          </a>
+          <p id="md-error" class="error" role="alert"></p>
+          <article id="md-body" class="md" hidden>
+            <header class="md-head">
+              <span class="md-badge" id="md-badge" hidden>Cancelled</span>
+              <h1 id="md-title"></h1>
+              <p id="md-when" class="md-when"></p>
+              <p id="md-repeats" class="md-repeats" hidden></p>
+              <p id="md-organizer" class="hint"></p>
+            </header>
+            <div class="md-actions">
+              <a id="md-join" class="btn btn-primary btn-lg" data-link>
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#video" /></svg>
+                Join
+              </a>
+              <button type="button" id="md-copy" class="btn btn-lg">
+                <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#link" /></svg>
+                Copy link
+              </button>
+              <span class="spacer"></span>
+              <button type="button" id="md-skip" class="btn" hidden>Skip this date</button>
+              <button type="button" id="md-edit" class="btn" hidden>Edit</button>
+              <button type="button" id="md-cancel" class="btn btn-danger-ghost" hidden>Cancel meeting</button>
+            </div>
+            <p id="md-join-note" class="hint"></p>
+            <section class="md-section" id="md-rsvp" hidden>
+              <h2>Going?</h2>
+              <div class="segmented" role="group" aria-label="Your answer">
+                <button type="button" data-rsvp="accepted" aria-pressed="false">Yes</button>
+                <button type="button" data-rsvp="tentative" aria-pressed="false">Maybe</button>
+                <button type="button" data-rsvp="declined" aria-pressed="false">No</button>
+              </div>
+            </section>
+            <section class="md-section" id="md-desc-wrap" hidden>
+              <h2>Details</h2>
+              <p id="md-desc" class="md-desc"></p>
+            </section>
+            <section class="md-section">
+              <h2 id="md-people-title">People</h2>
+              <ul id="md-people" class="people-list compact"></ul>
+            </section>
+            <section class="md-section">
+              <h2>Add to your calendar</h2>
+              <div class="md-add">
+                <a id="md-google" class="btn btn-sm" target="_blank" rel="noopener">Google Calendar</a>
+                <a id="md-outlook" class="btn btn-sm" target="_blank" rel="noopener">Outlook</a>
+                <a id="md-ics" class="btn btn-sm" download>Download .ics</a>
+              </div>
+            </section>
+          </article>
         </div>
       </main>
 
@@ -648,6 +886,111 @@
         </div>
       </main>
     </div>
+
+    <dialog id="schedule-dialog" class="modal schedule" aria-labelledby="schedule-title">
+      <form id="schedule-form" class="modal-body" novalidate>
+        <header class="modal-head">
+          <h2 id="schedule-title">Schedule a meeting</h2>
+          <button type="button" class="icon-btn sm" data-close aria-label="Close" title="Close">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#x" /></svg>
+          </button>
+        </header>
+        <label class="field">
+          <span class="field-label">Title</span>
+          <input id="sc-title" class="input input-lg" maxlength="200" required placeholder="Weekly sync" autocomplete="off" />
+        </label>
+        <div class="sc-when">
+          <label class="field">
+            <span class="field-label">Date</span>
+            <input id="sc-date" class="input" type="date" required />
+          </label>
+          <label class="field">
+            <span class="field-label">Start</span>
+            <input id="sc-time" class="input" type="time" step="300" required />
+          </label>
+          <label class="field">
+            <span class="field-label">Length</span>
+            <select id="sc-duration" class="input">
+              <option value="15">15 min</option>
+              <option value="30" selected>30 min</option>
+              <option value="45">45 min</option>
+              <option value="60">1 hour</option>
+              <option value="90">1 h 30</option>
+              <option value="120">2 hours</option>
+              <option value="180">3 hours</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint" id="sc-zone"></p>
+        <div class="sc-repeat">
+          <label class="field">
+            <span class="field-label">Repeat</span>
+            <select id="sc-repeat" class="input">
+              <option value="">Does not repeat</option>
+              <option value="daily">Every day</option>
+              <option value="weekdays">Every weekday (Mon to Fri)</option>
+              <option value="weekly">Every week</option>
+              <option value="biweekly">Every 2 weeks</option>
+              <option value="monthly">Every month</option>
+            </select>
+          </label>
+          <div class="sc-repeat-more" id="sc-repeat-more" hidden>
+            <div class="weekdays" id="sc-days" role="group" aria-label="On these days" hidden>
+              <button type="button" data-day="1" aria-pressed="false" aria-label="Monday">M</button>
+              <button type="button" data-day="2" aria-pressed="false" aria-label="Tuesday">T</button>
+              <button type="button" data-day="3" aria-pressed="false" aria-label="Wednesday">W</button>
+              <button type="button" data-day="4" aria-pressed="false" aria-label="Thursday">T</button>
+              <button type="button" data-day="5" aria-pressed="false" aria-label="Friday">F</button>
+              <button type="button" data-day="6" aria-pressed="false" aria-label="Saturday">S</button>
+              <button type="button" data-day="0" aria-pressed="false" aria-label="Sunday">S</button>
+            </div>
+            <div class="sc-ends">
+              <label class="field">
+                <span class="field-label">Ends</span>
+                <select id="sc-ends" class="input">
+                  <option value="never">Never</option>
+                  <option value="until">On a date</option>
+                  <option value="count">After a number of times</option>
+                </select>
+              </label>
+              <label class="field" id="sc-until-wrap" hidden>
+                <span class="field-label">Last date</span>
+                <input id="sc-until" class="input" type="date" />
+              </label>
+              <label class="field" id="sc-count-wrap" hidden>
+                <span class="field-label">Times</span>
+                <input id="sc-count" class="input" type="number" min="1" max="1000" value="10" />
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="sc-invite">People</label>
+          <div class="chips" id="sc-chips">
+            <input id="sc-invite" class="chips-input" list="sc-people" placeholder="Name or email, then Enter" autocomplete="off" />
+          </div>
+          <datalist id="sc-people"></datalist>
+          <p class="hint">Teammates and outside guests by email. Guests join by the link from 15 minutes before the start.</p>
+        </div>
+        <section class="sc-avail" id="sc-avail" hidden aria-label="Availability">
+          <div class="sc-avail-head"><strong>Availability</strong><span class="hint" id="sc-avail-note"></span></div>
+          <div id="sc-avail-rows"></div>
+        </section>
+        <label class="field">
+          <span class="field-label">Details <span class="hint">(optional)</span></span>
+          <textarea id="sc-desc" class="input" rows="3" maxlength="5000" placeholder="Agenda, links, what to prepare"></textarea>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="sc-notify" checked />
+          <span id="sc-notify-label">Email the invitation</span>
+        </label>
+        <p id="sc-error" class="error" role="alert" tabindex="-1"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" id="sc-submit" class="btn btn-primary">Schedule</button>
+        </div>
+      </form>
+    </dialog>
 
     <main id="call" hidden>
       <header class="topbar">
@@ -1020,6 +1363,7 @@
     </main>
     <script type="module" src="/pages.js"></script>
     <script type="module" src="/recordings.js"></script>
+    <script type="module" src="/meetings.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

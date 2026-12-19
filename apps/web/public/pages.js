@@ -98,6 +98,8 @@ function renderMe(view) {
   $('#appbar-me').hidden = !user;
   $('#appbar-settings').hidden = !user;
   $('#appbar-recordings').hidden = !user;
+  $('#appbar-meetings').hidden = !user;
+  $('#appbar-meetings').classList.toggle('active', view === 'meetings' || view === 'meeting');
   $('#appbar-recordings').classList.toggle('active', view === 'recordings' || view === 'recording');
   // Guests on a meeting page may want to sign in; the auth pages already are that.
   $('#appbar-signin').hidden = Boolean(user) || ['signin', 'setup', 'invite'].includes(view);
