@@ -408,7 +408,7 @@ static void pacer_send(void *user, uint8_t *data, size_t len) {
     data[0] &= (uint8_t)~RTX_MARK;
     /* Every packet on the wire, retransmissions included, gets the next transport-wide number. */
     if (s->twcc_ext && s->ttx && (data[0] & 0x10) && len >= 20 && rd16(data + 12) == 0xBEDE)
-        wr16(data + RTP_TWCC_SEQ_OFFSET, twcc_tx_on_send(s->ttx, len, (int64_t)now_us()));
+        wr16(data + RTP_TWCC_SEQ_OFFSET, twcc_tx_on_send(s->ttx, len, (int64_t)(uv_hrtime() / 1000)));
     if (!rtx && (data[1] & 0x7F) == s->sub_video_pt) history_store(s, data, len, now_ms());
     uint8_t buf[SRTP_BUF];
     memcpy(buf, data, len);
@@ -782,7 +782,7 @@ static void handle_rtcp(participant_t *p, uint8_t *buf, size_t len, uint64_t now
         case RTCP_RTPFB:
             if (fmt == 15 && p->ttx) {
                 /* Transport-cc feedback on what we sent this subscriber. */
-                twcc_tx_on_feedback(p->ttx, pk, plen, (int64_t)now_us(), g_cfg.min_bps,
+                twcc_tx_on_feedback(p->ttx, pk, plen, (int64_t)(uv_hrtime() / 1000), g_cfg.min_bps,
                                     g_cfg.max_bps);
                 p->pacer.delay_bps = p->ttx->estimate_bps;
                 p->pacer.delay_until_ms = (uint64_t)(p->ttx->limit_until_us / 1000);
@@ -988,7 +988,7 @@ void room_on_packet(const struct sockaddr *from, uint8_t *buf, size_t len) {
     if (p->twcc_ext && p->trx) {
         const uint8_t *v;
         if (rtp_find_ext(&pkt, p->twcc_ext, &v) == 2)
-            twcc_rx_on_packet(p->trx, rd16(v), (int64_t)now_us());
+            twcc_rx_on_packet(p->trx, rd16(v), (int64_t)(uv_hrtime() / 1000));
     }
     if (p->pub_audio_pt && pkt.pt == p->pub_audio_pt) on_audio(p, &pkt, now);
     else if (p->pub_video_pt && pkt.pt == p->pub_video_pt) {

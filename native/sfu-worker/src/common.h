@@ -12,7 +12,6 @@
 #define LOG(fmt, ...) fprintf(stderr, "[sfu-worker] " fmt "\n", ##__VA_ARGS__)
 
 static inline uint64_t now_ms(void) { return uv_hrtime() / 1000000ULL; }
-static inline uint64_t now_us(void) { return uv_hrtime() / 1000ULL; }
 
 static inline uint64_t wall_ms(void) {
     uv_timeval64_t tv;
