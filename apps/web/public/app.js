@@ -2,10 +2,13 @@
 // Mirror web client. One RTCPeerConnection: publish mic+camera, receive 5 audio and 10 video
 // server-assigned slots. The server decides who is in each slot; this page only renders it.
 
+import { canEnhanceVideo, enhanceVideo } from './enhancer.js';
+
 const AUDIO_SLOTS = 5;
 const VIDEO_SLOTS = 10;
 const NOISE_KEY = 'mirrorNoise';
 const ISOLATION_KEY = 'mirrorVoiceIsolation';
+const ENHANCE_KEY = 'mirrorEnhanceVideo';
 const NOISE_MODES = ['off', 'standard', 'strong'];
 /** Browsers that can ask the device for voice isolation (it also quiets other voices nearby). */
 const canIsolateVoice = Boolean(navigator.mediaDevices?.getSupportedConstraints?.().voiceIsolation);
@@ -343,7 +346,7 @@ async function chooseDevice(kind, deviceId, reopen = false) {
     const outgoing = isAudio && state.participantId ? await processedMic(fresh) : fresh;
     // While shared audio is mixed in, the sender keeps the mix; the new mic joins it instead.
     if (isAudio && state.screenMix) relinkMixMic(outgoing);
-    else await sender?.replaceTrack(outgoing);
+    else if (isAudio) await sender?.replaceTrack(outgoing);
   } catch (err) {
     console.warn('replaceTrack', err);
   }
@@ -355,10 +358,12 @@ async function chooseDevice(kind, deviceId, reopen = false) {
   if (isAudio) {
     startMeter(stream);
   } else {
+    await enhanceCamera();
+    await sender?.replaceTrack(outgoingCamera()).catch((err) => console.warn('replaceTrack', err));
     state.qualityKey = '';
     void applyVideoQuality();
     const target = state.participantId ? $('#self') : $('#preview');
-    target.srcObject = stream;
+    target.srcObject = localView();
     watchPicture(target);
     fresh.addEventListener('mute', renderPreview);
     fresh.addEventListener('unmute', renderPreview);
@@ -367,6 +372,84 @@ async function chooseDevice(kind, deviceId, reopen = false) {
   renderPreview();
   renderTiles();
   await refreshDevices();
+}
+
+// ---------- video enhancement ----------
+
+/** The camera cleaned up on this device's GPU (see enhancer.js), one pipeline per camera track. */
+const enhance = { pipe: null, view: null, slow: false };
+
+function enhanceOn() {
+  return canEnhanceVideo() && !enhance.slow && readStore(ENHANCE_KEY) !== 'off';
+}
+
+function releaseEnhancer() {
+  enhance.pipe?.stop();
+  enhance.pipe = null;
+  enhance.view = null;
+}
+
+/**
+ * Makes the enhancer match the setting and the current camera: starts it, keeps it, or removes
+ * it. Turning the camera off still works through the raw track. Falls back to the raw camera on
+ * any failure, and for the rest of the visit if this device turns out too slow.
+ */
+async function enhanceCamera() {
+  const raw = state.localStream?.getVideoTracks()[0];
+  if (enhance.pipe && enhance.pipe.source === raw && raw.readyState === 'live' && enhanceOn()) return;
+  releaseEnhancer();
+  if (!raw || raw.readyState !== 'live' || !enhanceOn()) return;
+  try {
+    const pipe = await enhanceVideo(raw, {
+      onSlow: () => {
+        enhance.slow = true;
+        toast('Video enhancement is off: this device could not keep up with it.');
+        void enhanceCamera().then(showCamera);
+        renderEnhanceControls();
+      },
+    });
+    // The camera changed, or another call got here first, while this one was starting.
+    if (state.localStream?.getVideoTracks()[0] !== raw || enhance.pipe) {
+      pipe.stop();
+      return;
+    }
+    enhance.pipe = pipe;
+    enhance.view = new MediaStream([pipe.track]);
+  } catch (err) {
+    console.warn('video enhancement', err);
+  }
+}
+
+/** What the call currently sends as the camera. */
+function outgoingCamera() {
+  return enhance.pipe?.track ?? state.localStream?.getVideoTracks()[0] ?? null;
+}
+
+/** What your own tiles and previews show: the picture as others receive it. */
+function localView() {
+  return enhance.view ?? state.localStream;
+}
+
+/** Points the call and every visible preview of yourself at the current camera output. */
+async function showCamera() {
+  const view = localView();
+  for (const video of [$('#self'), ...document.querySelectorAll('video.local-preview')]) {
+    if (!video.srcObject || video.srcObject === view) continue;
+    video.srcObject = view;
+    video.play().catch(() => {});
+    if (video.id === 'self') watchPicture(video);
+  }
+  renderPreview();
+  if (state.participantId) renderTiles();
+  await state.videoSender?.replaceTrack(outgoingCamera()).catch((err) => console.warn('replaceTrack', err));
+}
+
+function renderEnhanceControls() {
+  for (const row of document.querySelectorAll('.video-enhance')) row.hidden = !canEnhanceVideo();
+  for (const toggle of document.querySelectorAll('.video-enhance-toggle')) {
+    toggle.checked = enhanceOn();
+    toggle.disabled = enhance.slow;
+  }
 }
 
 // ---------- noise cancellation ----------
@@ -1043,10 +1126,11 @@ async function join(event) {
       fetch('/config').then((r) => r.json()),
     ]);
     if (!streamIsLive(state.localStream)) state.localStream = await openMedia();
+    await enhanceCamera();
     const camera = state.localStream.getVideoTracks()[0];
     const mic = state.localStream.getAudioTracks()[0];
     $('#preview').srcObject = null;
-    $('#self').srcObject = state.localStream;
+    $('#self').srcObject = localView();
     watchPicture($('#self'));
     await connect(token, config.iceServers ?? []);
     state.roomId = room;
@@ -1085,7 +1169,7 @@ async function connect(token, iceServers) {
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   state.pc = pc;
   const [rawAudio] = state.localStream.getAudioTracks();
-  const [videoTrack] = state.localStream.getVideoTracks();
+  const videoTrack = outgoingCamera();
   const audioTrack = await processedMic(rawAudio);
 
   const audioTx = pc.addTransceiver(audioTrack, { direction: 'sendonly', streams: [state.localStream] });
@@ -1433,6 +1517,7 @@ function adaptJitterBuffer(level) {
 
 function teardown() {
   releaseDenoiser();
+  releaseEnhancer();
   state.screenTrack?.stop();
   state.screenMix?.screenAudio.stop();
   state.ws?.close();
@@ -1506,6 +1591,7 @@ function toggleCam() {
   const track = state.localStream?.getVideoTracks()[0];
   if (!track) return;
   track.enabled = !track.enabled;
+  if (enhance.pipe) enhance.pipe.track.enabled = track.enabled;
   syncMediaButtons();
   renderPreview();
   if (state.participantId) {
@@ -1734,8 +1820,10 @@ async function startPreview() {
       return;
     }
   }
+  await enhanceCamera();
+  if (request !== previewRequest || state.participantId) return;
   for (const video of document.querySelectorAll('video.local-preview')) {
-    video.srcObject = state.localStream;
+    video.srcObject = localView();
     video.play().catch(() => {});
   }
   const track = state.localStream.getVideoTracks()[0];
@@ -1766,6 +1854,7 @@ function renderPreview() {
 function stopPreview() {
   previewRequest++;
   stopMeter();
+  releaseEnhancer();
   state.localStream?.getTracks().forEach((t) => t.stop());
   state.localStream = null;
   for (const video of document.querySelectorAll('video.local-preview')) video.srcObject = null;
@@ -2026,6 +2115,15 @@ for (const toggle of document.querySelectorAll('.voice-isolation-toggle')) {
   });
 }
 renderNoiseControls();
+for (const toggle of document.querySelectorAll('.video-enhance-toggle')) {
+  toggle.addEventListener('change', async () => {
+    writeStore(ENHANCE_KEY, toggle.checked ? 'on' : 'off');
+    renderEnhanceControls();
+    await enhanceCamera();
+    await showCamera();
+  });
+}
+renderEnhanceControls();
 $('#toggle-screen').onclick = toggleScreen;
 $('#screen-stop').onclick = () => stopScreenShare();
 // Full screen for the shared screen. iPhones only allow it on a video element, without our controls.
@@ -2190,6 +2288,19 @@ window.mirrorDebug = {
   get noise() {
     const sent = state.audioSender?.track ?? null;
     return { mode: noiseMode(), model: denoise.track ? denoise.model : null, sendingProcessed: Boolean(sent && sent === denoise.track), isolation: voiceIsolationOn() };
+  },
+  /** The camera track the call is sending is live (enhanced or not). */
+  get sendingCamera() {
+    return state.videoSender?.track?.readyState === 'live';
+  },
+  get enhancer() {
+    const sent = state.videoSender?.track ?? null;
+    return {
+      on: enhanceOn(),
+      slow: enhance.slow,
+      sendingEnhanced: Boolean(sent && sent === enhance.pipe?.track),
+      ...(enhance.pipe?.stats() ?? {}),
+    };
   },
   get remoteSdp() {
     return state.pc?.remoteDescription?.sdp ?? '';

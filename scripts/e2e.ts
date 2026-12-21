@@ -2,6 +2,7 @@
 // End-to-end check: real signaling + C worker + headless Chromium with fake camera/mic.
 //   pnpm e2e                 3 peers, verifies media and the finished recording
 //   E2E_PEERS=12 pnpm e2e    more peers (exercises paging: 11 others > 10 tiles)
+//   E2E_GPU=1 pnpm e2e       use this machine's GPU (macOS), so cameras go out enhanced
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -14,6 +15,7 @@ const repoRoot = path.resolve(import.meta.dirname, '..');
 const PEERS = Number(process.env.E2E_PEERS ?? 3);
 const PORT = Number(process.env.E2E_PORT ?? 7901);
 const HOLD_MS = Number(process.env.E2E_HOLD_MS ?? 8000);
+const GPU = Boolean(process.env.E2E_GPU);
 const base = `http://127.0.0.1:${PORT}`;
 
 function fail(msg: string): never {
@@ -67,6 +69,7 @@ const browser = await chromium.launch({
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',
     '--autoplay-policy=no-user-gesture-required',
+    ...(GPU ? ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] : []),
   ],
 });
 
@@ -93,7 +96,7 @@ try {
     page.on('dialog', (dialog) => void dialog.accept());
     // A meeting lives at /<code>; that page is the pre-join screen.
     await page.goto(`${base}/e2e`);
-    await page.fill('input[name=name]', `peer${i}`);
+    await page.fill('#join-form input[name=name]', `peer${i}`);
     await page.click('#join-button');
     await page.waitForSelector('#call:not([hidden])', { timeout: 15000 }).catch(async () => {
       fail(`peer ${i} did not join: ${await page.textContent('#join-error')}`);
@@ -108,6 +111,30 @@ try {
     );
   }
   console.log('all peers connected (ICE + DTLS + SRTP)');
+
+  // Cameras go out through the enhancer. On a software GPU it cannot keep up with several
+  // browsers at once, and must then step aside and send the camera as it is.
+  for (const [i, page] of pages.entries()) {
+    const enhancer = await waitFor(
+      `peer ${i} to send its enhanced camera${GPU ? '' : ', or fall back to the raw one'}`,
+      () =>
+        page.evaluate((gpu) => {
+          const debug = (globalThis as any).mirrorDebug;
+          const e = debug.enhancer;
+          if (e.on && e.sendingEnhanced && e.frames > 96) return e;
+          if (!gpu && e.slow && !e.sendingEnhanced && debug.sendingCamera) return e;
+          return undefined;
+        }, GPU),
+      GPU ? 20000 : 30000,
+    );
+    if (i === 0) {
+      console.log(
+        enhancer.sendingEnhanced
+          ? `cameras go out enhanced: ${JSON.stringify(enhancer)}`
+          : 'enhancer stepped aside on this software GPU; cameras go out as they are',
+      );
+    }
+  }
 
   // Rooms are not recorded until a participant starts it.
   await pages[0]!.click('#toggle-record');
@@ -160,7 +187,7 @@ try {
     pageFps.push(fps);
   }
 
-  const stats = (await (await fetch(`${base}/stats`)).json()) as {
+  const stats = (await (await fetch(`${base}/stats`, { headers: { cookie: `mirror_session=${session}` } })).json()) as {
     workers?: { stats?: Record<string, number> }[];
   };
   console.log('server /stats:', JSON.stringify(stats));
@@ -230,8 +257,11 @@ try {
       ]);
       detail = probe.stdout.toString().trim().replace(/\n/g, ' ');
       if (probe.status !== 0) fail(`ffprobe could not read ${f.name}: ${probe.stderr}`);
-      if (!/vp[89]/.test(detail)) fail(`room file has no VP8/VP9 video: ${detail}`);
-      if (!/aac|opus/.test(detail)) fail(`room file has no mixed audio: ${detail}`);
+      // Person files keep the call's own VP8/VP9; the room file is re-encoded as H.264.
+      const room = f.kind !== 'person';
+      const video = room ? /h264/ : /vp[89]/;
+      if (!video.test(detail)) fail(`${f.name} has no ${room ? 'H.264' : 'VP8/VP9'} video: ${detail}`);
+      if (!/aac|opus/.test(detail)) fail(`${f.name} has no audio: ${detail}`);
     }
     console.log(`  ${f.name}: ${(f.bytes / 1024).toFixed(0)} KiB ${detail}`);
   }
