@@ -14,13 +14,11 @@
 static inline uint64_t now_ms(void) { return uv_hrtime() / 1000000ULL; }
 static inline uint64_t now_us(void) { return uv_hrtime() / 1000ULL; }
 
-static inline uint64_t wall_us(void) {
+static inline uint64_t wall_ms(void) {
     uv_timeval64_t tv;
     uv_gettimeofday(&tv);
-    return (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
+    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
 }
-
-static inline uint64_t wall_ms(void) { return wall_us() / 1000ULL; }
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static inline uint32_t rd32(const uint8_t *p) {
