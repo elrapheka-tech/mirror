@@ -12,12 +12,15 @@
 #define LOG(fmt, ...) fprintf(stderr, "[sfu-worker] " fmt "\n", ##__VA_ARGS__)
 
 static inline uint64_t now_ms(void) { return uv_hrtime() / 1000000ULL; }
+static inline uint64_t now_us(void) { return uv_hrtime() / 1000ULL; }
 
-static inline uint64_t wall_ms(void) {
+static inline uint64_t wall_us(void) {
     uv_timeval64_t tv;
     uv_gettimeofday(&tv);
-    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+    return (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
 }
+
+static inline uint64_t wall_ms(void) { return wall_us() / 1000ULL; }
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static inline uint32_t rd32(const uint8_t *p) {
