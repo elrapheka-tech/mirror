@@ -30,7 +30,7 @@ typedef struct {
     uint8_t fb_count;
 } twcc_rx_t;
 
-void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t now_us);
+void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t at_us);
 /* Builds one feedback packet for everything since the last one. Returns its length, or 0 when
  * there is nothing new to report. */
 size_t twcc_rx_build_feedback(twcc_rx_t *t, uint8_t *out, size_t cap, uint32_t sender_ssrc,
@@ -105,9 +105,9 @@ typedef struct {
 
 void twcc_tx_init(twcc_tx_t *t, double start_bps);
 /* Numbers a packet about to go out and remembers when. Returns the sequence number to write. */
-uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t now_us);
+uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t at_us);
 /* Feeds a subscriber's feedback packet into the estimator. */
-void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t now_us,
+void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t at_us,
                          double min_bps, double max_bps);
 /* The delay-based limit, or 0 when the path has shown no recent queuing. */
-double twcc_tx_limit_bps(const twcc_tx_t *t, int64_t now_us);
+double twcc_tx_limit_bps(const twcc_tx_t *t, int64_t at_us);

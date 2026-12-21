@@ -25,7 +25,7 @@
 
 /* ---------- receiving side ---------- */
 
-void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t now_us) {
+void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t at_us) {
     int64_t v;
     if (!t->init) {
         t->init = true;
@@ -43,7 +43,7 @@ void twcc_rx_on_packet(twcc_rx_t *t, uint16_t seq, int64_t now_us) {
     if (v > t->max_seq) t->max_seq = v;
     if (t->max_seq - t->next_report >= TWCC_RX_WINDOW) t->next_report = t->max_seq - TWCC_RX_WINDOW + 1;
     t->seq_at[v & RX_MASK] = v;
-    t->arrival_us[v & RX_MASK] = now_us;
+    t->arrival_us[v & RX_MASK] = at_us;
 }
 
 size_t twcc_rx_build_feedback(twcc_rx_t *t, uint8_t *out, size_t cap, uint32_t sender_ssrc,
@@ -175,17 +175,17 @@ void twcc_tx_init(twcc_tx_t *t, double start_bps) {
     t->usage = TWCC_NORMAL;
 }
 
-uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t now_us) {
+uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t at_us) {
     uint16_t seq = t->next_seq++;
     twcc_sent_t *s = &t->sent[seq & TX_MASK];
     s->seq = seq;
     s->size = (uint16_t)(size > UINT16_MAX ? UINT16_MAX : size);
-    s->send_us = now_us;
+    s->send_us = at_us;
     s->used = true;
     return seq;
 }
 
-static void detect(twcc_tx_t *t, double trend, double send_delta_ms, int64_t now_us) {
+static void detect(twcc_tx_t *t, double trend, double send_delta_ms, int64_t at_us) {
     int n = t->num_deltas < 60 ? t->num_deltas : 60;
     double modified = n * trend * THRESHOLD_GAIN;
     if (modified > t->threshold) {
@@ -209,18 +209,18 @@ static void detect(twcc_tx_t *t, double trend, double send_delta_ms, int64_t now
      * but a large jump (likely a real queue) does not move it. */
     double abs_mod = fabs(modified);
     if (abs_mod <= t->threshold + 15.0) {
-        double dt_ms = t->last_detect_us ? (double)(now_us - t->last_detect_us) / 1000.0 : 0;
+        double dt_ms = t->last_detect_us ? (double)(at_us - t->last_detect_us) / 1000.0 : 0;
         if (dt_ms > 100) dt_ms = 100;
         double k = abs_mod < t->threshold ? K_DOWN : K_UP;
         t->threshold += k * (abs_mod - t->threshold) * dt_ms;
         if (t->threshold < 6) t->threshold = 6;
         if (t->threshold > 600) t->threshold = 600;
     }
-    t->last_detect_us = now_us;
+    t->last_detect_us = at_us;
 }
 
 static void on_group_delta(twcc_tx_t *t, double delay_var_ms, double send_delta_ms,
-                           int64_t arrival_us, int64_t now_us) {
+                           int64_t arrival_us, int64_t at_us) {
     if (t->num_deltas < 1000) t->num_deltas++;
     t->accumulated_ms += delay_var_ms;
     t->smoothed_ms = SMOOTHING * t->smoothed_ms + (1 - SMOOTHING) * t->accumulated_ms;
@@ -252,12 +252,12 @@ static void on_group_delta(twcc_tx_t *t, double delay_var_ms, double send_delta_
         }
         if (den > 0) trend = num / den;
     }
-    detect(t, trend, send_delta_ms, now_us);
+    detect(t, trend, send_delta_ms, at_us);
     t->prev_trend = trend;
 }
 
 static void on_received(twcc_tx_t *t, int64_t send_us, int64_t arrival_us, uint16_t size,
-                        int64_t now_us) {
+                        int64_t at_us) {
     if (!t->acked_window_start_us) t->acked_window_start_us = arrival_us;
     t->acked_bytes += size;
     int64_t span = arrival_us - t->acked_window_start_us;
@@ -285,7 +285,7 @@ static void on_received(twcc_tx_t *t, int64_t send_us, int64_t arrival_us, uint1
     if (t->have_prev) {
         double send_delta = (double)(t->group_send - t->prev_send) / 1000.0;
         double arrival_delta = (double)(t->group_arrival - t->prev_arrival) / 1000.0;
-        on_group_delta(t, arrival_delta - send_delta, send_delta, t->group_arrival, now_us);
+        on_group_delta(t, arrival_delta - send_delta, send_delta, t->group_arrival, at_us);
     }
     t->prev_send = t->group_send;
     t->prev_arrival = t->group_arrival;
@@ -294,13 +294,13 @@ static void on_received(twcc_tx_t *t, int64_t send_us, int64_t arrival_us, uint1
     t->group_arrival = arrival_us;
 }
 
-void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t now_us,
+void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t at_us,
                          double min_bps, double max_bps) {
     twcc_result_t results[1024];
     int n = twcc_parse_feedback(pkt, len, results, 1024);
     if (n <= 0) return;
     t->feedback_count++;
-    t->last_feedback_us = now_us;
+    t->last_feedback_us = at_us;
     for (int i = 0; i < n; i++) {
         twcc_sent_t *s = &t->sent[results[i].seq & TX_MASK];
         if (!s->used || s->seq != results[i].seq) continue;
@@ -311,19 +311,19 @@ void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t n
             continue;
         }
         t->loss_received++;
-        on_received(t, s->send_us, results[i].arrival_us, s->size, now_us);
+        on_received(t, s->send_us, results[i].arrival_us, s->size, at_us);
     }
 
-    double dt_s = t->last_update_us ? (double)(now_us - t->last_update_us) / 1e6 : 0;
+    double dt_s = t->last_update_us ? (double)(at_us - t->last_update_us) / 1e6 : 0;
     if (dt_s > 1) dt_s = 1;
-    t->last_update_us = now_us;
+    t->last_update_us = at_us;
     switch (t->usage) {
     case TWCC_OVERUSE:
-        if (now_us - t->last_decrease_us >= DECREASE_INTERVAL_US) {
+        if (at_us - t->last_decrease_us >= DECREASE_INTERVAL_US) {
             double base = t->acked_bps > 0 ? t->acked_bps : t->estimate_bps;
             t->estimate_bps = DECREASE_FACTOR * base;
-            t->last_decrease_us = now_us;
-            t->limit_until_us = now_us + LIMIT_HOLD_US;
+            t->last_decrease_us = at_us;
+            t->limit_until_us = at_us + LIMIT_HOLD_US;
         }
         break;
     case TWCC_NORMAL:
@@ -338,6 +338,6 @@ void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t n
     if (t->estimate_bps > max_bps) t->estimate_bps = max_bps;
 }
 
-double twcc_tx_limit_bps(const twcc_tx_t *t, int64_t now_us) {
-    return now_us < t->limit_until_us ? t->estimate_bps : 0;
+double twcc_tx_limit_bps(const twcc_tx_t *t, int64_t at_us) {
+    return at_us < t->limit_until_us ? t->estimate_bps : 0;
 }
