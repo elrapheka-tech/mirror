@@ -2339,6 +2339,7 @@ window.mirrorDebug = {
           kind: s.kind,
           mid: s.mid,
           packets: s.packetsReceived ?? 0,
+          lost: s.packetsLost ?? 0,
           bytes: s.bytesReceived ?? 0,
           framesDecoded: s.framesDecoded ?? 0,
           fps: s.framesPerSecond ?? 0,

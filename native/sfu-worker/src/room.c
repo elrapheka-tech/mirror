@@ -625,6 +625,27 @@ static void on_audio(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     }
 }
 
+/* Browsers probe for bandwidth with padding-only packets on the media stream. They carry no
+ * picture and are not forwarded, so each viewer's sequence numbers close up over them, as over a
+ * dropped layer; a gap would have the viewer wait for a packet that never comes. */
+static void skip_padding(participant_t *p, bool screen) {
+    room_t *r = p->room;
+    for (int i = 0; i < r->nmembers; i++) {
+        participant_t *s = r->members[i];
+        if (s == p) continue;
+        if (screen) {
+            if (s->sslot.src == p) s->sslot.seq_off--;
+            continue;
+        }
+        for (int k = 0; k < MAX_VSLOTS; k++) {
+            if (s->vslot[k].src == p) {
+                s->vslot[k].seq_off--;
+                break;
+            }
+        }
+    }
+}
+
 static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     room_t *r = p->room;
     uint16_t gap = rx_stats_update(&p->vstats, pkt->ssrc, pkt->seq);
@@ -633,6 +654,10 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         for (uint16_t i = 0; i < gap; i++) missing[i] = (uint16_t)(pkt->seq - gap + i);
         uint8_t b[96];
         send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
+    }
+    if (pkt->payload_len == 0) {
+        skip_padding(p, false);
+        return;
     }
     vpx_desc_t d;
     bool ok = r->vp9 ? vp9_parse(pkt->payload, pkt->payload_len, &d)
@@ -676,6 +701,10 @@ static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         for (uint16_t i = 0; i < gap; i++) missing[i] = (uint16_t)(pkt->seq - gap + i);
         uint8_t b[96];
         send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
+    }
+    if (pkt->payload_len == 0) {
+        if (r->presenter == p) skip_padding(p, true);
+        return;
     }
     vpx_desc_t d;
     bool ok = r->vp9 ? vp9_parse(pkt->payload, pkt->payload_len, &d)

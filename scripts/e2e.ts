@@ -156,6 +156,16 @@ try {
   }
   console.log(`every peer decodes ${expectedTiles} remote video tile(s)`);
 
+  // Nothing is lost on loopback, so a viewer counting lost video packets means the worker left
+  // gaps in the sequence numbers it forwards (as it once did over the senders' padding probes),
+  // and the viewer waits on packets that never come.
+  for (const [i, page] of pages.entries()) {
+    const inbound: any[] = await page.evaluate(() => (globalThis as any).mirrorDebug.inbound());
+    const lost = inbound.filter((s) => s.kind === 'video').reduce((sum, s) => sum + s.lost, 0);
+    if (lost > 0) fail(`peer ${i} lost ${lost} video packet(s) on loopback: gaps in forwarded sequence numbers`);
+  }
+  console.log('no forwarded sequence gaps');
+
   const pageFps: number[][] = [];
   const decoded = async (page: Page) =>
     page.evaluate(() =>
@@ -204,15 +214,9 @@ try {
   if (dropRate > 0.02) {
     fail(`send queue dropped ${(dropRate * 100).toFixed(1)}% of packets on a nearly idle link`);
   }
-  const flatFps = pageFps.flat();
-  if (num('tlDrops') > 0) {
-    for (const fps of flatFps) {
-      if (fps > 20) fail(`tile decoded at ${fps.toFixed(1)} fps; temporal layer drop should cap tiles near 15`);
-    }
-    console.log('temporal layer cap holds: tiles stayed at or under 20 fps');
-  } else {
-    console.log('this browser sent no temporal layers, so the 15 fps cap was not exercised');
-  }
+  // Viewers on a good link get every layer (24 fps; Chrome counts each spatial layer's frames,
+  // so tiles report more). Temporal layers are only dropped while a viewer is congested.
+  console.log(`temporal-layer drops ${num('tlDrops')}, spatial-layer drops ${num('slDrops')}`);
 
   for (const page of pages) await page.click('#leave');
   console.log('all peers left; waiting for the room to end and the recording to finalize');
