@@ -1577,6 +1577,9 @@ select.input {
   .ai-row {
     grid-template-columns: 1fr 1fr;
   }
+  .ai-row > .field:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ---------- sign in, setup, invites ---------- */
@@ -3835,10 +3838,11 @@ textarea.input {
     height: 100dvh;
     max-height: 100dvh;
     margin: 0;
+    border: 0;
     border-radius: 0;
   }
   .sc-head {
-    padding-left: 16px;
+    padding: calc(14px + env(safe-area-inset-top)) 16px 0;
   }
   .sc-scroll {
     padding: 6px 16px 20px;
@@ -4449,6 +4453,7 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
   max-width: calc(100% - 24px);
   padding: 6px 6px 6px 10px;
   border-radius: var(--r-lg);
@@ -4467,6 +4472,7 @@ textarea.input {
   color: var(--accent-text);
 }
 .banner-text {
+  min-width: 0;
   color: var(--text-2);
 }
 .banner-text strong {
@@ -4879,8 +4885,11 @@ textarea.input {
   left: 50%;
   bottom: calc(100% + 12px);
   transform: translateX(-50%);
+  z-index: 8;
   display: flex;
   gap: 2px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -4962,6 +4971,22 @@ textarea.input {
   .seg-label {
     display: none;
   }
+  /* Cropped cameras fill the speaker tile on narrow screens instead of showing tall bars. */
+  #call.layout-speaker .tile.featured:not(.screen) video {
+    object-fit: cover;
+  }
+}
+
+/* A shared screen keeps its 16:9 shape on portrait phones instead of letterboxing in a tall tile. */
+@media (max-width: 980px) and (orientation: portrait) {
+  #call.presenting #grid {
+    align-content: center;
+  }
+  #call.presenting .tile.featured {
+    height: auto;
+    aspect-ratio: 16 / 9;
+    max-height: calc(100% - var(--strip-h) - var(--gap));
+  }
 }
 
 @media (max-width: 720px) {
@@ -4980,9 +5005,12 @@ textarea.input {
     padding: 0 8px;
   }
   .side {
+    top: calc(56px + env(safe-area-inset-top));
     right: 8px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
     left: 8px;
     width: auto;
+    border-radius: var(--r-xl);
   }
   .topbar {
     padding-left: 12px;
@@ -5021,11 +5049,84 @@ textarea.input {
   }
 }
 
-@media (max-width: 480px) {
-  #open-devices,
-  .reaction-wrap,
+/* Phones held upright: two compact control rows, so no meeting control is hidden. */
+@media (max-width: 600px) and (orientation: portrait) {
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px 8px;
+  }
+  .controls-center {
+    display: contents;
+  }
+  .toolbar {
+    order: 1;
+    flex: 1 0 100%;
+    justify-content: space-around;
+    padding: 3px;
+  }
+  .toolbar .tb {
+    flex: 1;
+    width: auto;
+    max-width: 48px;
+    height: 40px;
+  }
   .toolbar .tb-sep {
     display: none;
+  }
+  .reaction-wrap {
+    flex: 1 1 0;
+    display: grid;
+    max-width: 48px;
+  }
+  .reaction-wrap .tb {
+    width: 100%;
+  }
+  .reactions {
+    position: fixed;
+    left: 50%;
+    bottom: calc(122px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 16px);
+    transform: translateX(-50%);
+  }
+  .reactions button {
+    flex: 1 1 38px;
+    width: auto;
+    min-width: 0;
+  }
+  .controls-panels {
+    order: 2;
+    flex: 1;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  .controls-panels .tb {
+    width: 42px;
+    height: 42px;
+  }
+  .leave {
+    order: 3;
+    height: 42px;
+    padding: 0 16px;
+    border-radius: var(--r-lg);
+  }
+  .leave-text {
+    display: inline;
+  }
+  .toasts {
+    bottom: calc(122px + env(safe-area-inset-bottom));
+  }
+  .banner {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+  .side {
+    bottom: calc(116px + env(safe-area-inset-bottom));
   }
 }
 
@@ -5087,6 +5188,39 @@ textarea.input {
   .appbar-clock {
     display: none;
   }
+  .appbar-link {
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    margin-right: 0;
+  }
+  .toast {
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+  }
+  .hero {
+    align-items: start;
+    gap: 24px;
+    padding: 20px 16px 48px;
+  }
+  .hero-copy {
+    gap: 16px;
+    max-width: none;
+  }
+  .hero h1 {
+    font-size: clamp(28px, 8.4vw, 36px);
+    line-height: 1.12;
+  }
+  .hero-lede {
+    font-size: 15.5px;
+  }
+  .hero-actions {
+    margin-top: 4px;
+    gap: 10px;
+  }
   .hero-actions,
   .code-form {
     flex-direction: column;
@@ -5101,6 +5235,19 @@ textarea.input {
   #code-join:disabled {
     display: none;
   }
+  .prejoin-grid {
+    gap: 24px;
+    padding: 12px 16px 40px;
+  }
+  .join h1 {
+    font-size: 26px;
+  }
+  .join-actions {
+    flex-direction: column;
+  }
+  .join-actions .btn-primary {
+    flex: none;
+  }
   .devices {
     grid-template-columns: 1fr;
   }
@@ -5108,11 +5255,34 @@ textarea.input {
     border-left: 0;
     border-top: 1px solid var(--border);
   }
-  .join-actions {
-    flex-direction: column;
-  }
   .devices-card {
     grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .mini-preview {
+    aspect-ratio: 16 / 9;
+  }
+  .settings-layout {
+    gap: 14px;
+    padding: 12px 16px 64px;
+  }
+  .settings-nav {
+    margin: 0 -16px;
+    padding: 0 16px 4px;
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-nav a {
+    height: 38px;
+  }
+  .settings-body {
+    gap: 36px;
+    padding-top: 4px;
+  }
+  .settings-card {
+    padding: 16px;
   }
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5125,5 +5295,80 @@ textarea.input {
   }
   .theme-cards {
     gap: 8px;
+  }
+  .modal:not(.schedule) {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 92dvh;
+    margin: auto 0 0;
+    border: 0;
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .modal:not(.schedule) .modal-body {
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+  /* Comfortable touch targets and 16px fields, so iOS does not zoom on focus. */
+  .btn:not(.btn-xl):not(.btn-lg):not(.btn-sm):not(.leave) {
+    height: 38px;
+    padding: 0 14px;
+  }
+  .btn.btn-sm {
+    height: 34px;
+    padding: 0 12px;
+  }
+  .btn.btn-lg {
+    height: 44px;
+  }
+  .btn.btn-xl {
+    height: 48px;
+  }
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .icon-btn.sm {
+    width: 34px;
+    height: 34px;
+  }
+  .segmented button,
+  .theme-switch button {
+    height: 34px;
+  }
+  .input {
+    height: 44px;
+  }
+  .input.input-sm {
+    height: 38px;
+  }
+  .input.input-lg {
+    height: 46px;
+  }
+  .input.input-xl {
+    height: 50px;
+  }
+  .input,
+  .input.input-sm,
+  .input.input-lg,
+  .input.input-xl,
+  .device select,
+  .composer textarea,
+  .chips-input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  .people-list:not(.compact) li {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .people-list:not(.compact) .person-text {
+    flex: 1 1 calc(100% - 54px);
+  }
+  .people-list:not(.compact) li > .input.input-sm {
+    flex: 1;
+    min-width: 0;
   }
 }
