@@ -21,6 +21,10 @@
 #define DECREASE_INTERVAL_US 200000
 #define INCREASE_PER_S 0.08
 #define LIMIT_HOLD_US 5000000 /* how long a detected overuse keeps the limit in force */
+#define QUEUE_MIN_MS 50.0       /* a delay rise smaller than this is jitter, not a queue ... */
+#define QUEUE_JITTER_GAIN 5.0   /* ... and so is one within 5x the path's measured jitter */
+#define BASE_DRIFT_MS_PER_S 2.0 /* the delay floor creeps up, forgetting old routes and drift */
+#define DECREASE_FLOOR 0.7      /* a decrease starts from at least this share of the estimate */
 #define ACKED_WINDOW_US 500000
 
 /* ---------- receiving side ---------- */
@@ -188,7 +192,15 @@ uint16_t twcc_tx_on_send(twcc_tx_t *t, size_t size, int64_t now_us) {
 static void detect(twcc_tx_t *t, double trend, double send_delta_ms, int64_t now_us) {
     int n = t->num_deltas < 60 ? t->num_deltas : 60;
     double modified = n * trend * THRESHOLD_GAIN;
-    if (modified > t->threshold) {
+    /* A rising trend alone is often just jitter (Wi-Fi, mobile): the slope over a short window
+     * swings wildly. Only a delay that actually stands above its floor is a queue. */
+    double queue_ms = t->smoothed_ms - t->base_ms;
+    bool queued = queue_ms > fmax(QUEUE_MIN_MS, QUEUE_JITTER_GAIN * t->jitter_ms);
+    if (modified > t->threshold && !queued) {
+        t->time_over_ms = -1;
+        t->overuse_count = 0;
+        t->usage = TWCC_NORMAL;
+    } else if (modified > t->threshold) {
         t->time_over_ms = t->time_over_ms < 0 ? send_delta_ms / 2 : t->time_over_ms + send_delta_ms;
         t->overuse_count++;
         if (t->time_over_ms > OVERUSE_TIME_MS && t->overuse_count > 1 && trend >= t->prev_trend) {
@@ -224,6 +236,13 @@ static void on_group_delta(twcc_tx_t *t, double delay_var_ms, double send_delta_
     if (t->num_deltas < 1000) t->num_deltas++;
     t->accumulated_ms += delay_var_ms;
     t->smoothed_ms = SMOOTHING * t->smoothed_ms + (1 - SMOOTHING) * t->accumulated_ms;
+    t->jitter_ms = 0.95 * t->jitter_ms + 0.05 * fabs(t->accumulated_ms - t->smoothed_ms);
+    double since_s =
+        t->prev_group_arrival_us ? (double)(arrival_us - t->prev_group_arrival_us) / 1e6 : 0;
+    if (since_s < 0 || since_s > 1) since_s = 0;
+    t->prev_group_arrival_us = arrival_us;
+    double floor_ms = t->base_ms + BASE_DRIFT_MS_PER_S * since_s;
+    t->base_ms = t->num_deltas == 1 ? t->smoothed_ms : fmin(floor_ms, t->smoothed_ms);
     if (!t->first_arrival_us) t->first_arrival_us = arrival_us;
     int k = (t->trend_head + t->trend_n) % TWCC_TREND_WINDOW;
     if (t->trend_n == TWCC_TREND_WINDOW) {
@@ -320,7 +339,9 @@ void twcc_tx_on_feedback(twcc_tx_t *t, const uint8_t *pkt, size_t len, int64_t n
     switch (t->usage) {
     case TWCC_OVERUSE:
         if (now_us - t->last_decrease_us >= DECREASE_INTERVAL_US) {
-            double base = t->acked_bps > 0 ? t->acked_bps : t->estimate_bps;
+            /* What got through is the right base on a full path; but a viewer whose tiles were
+             * just stepped down or paused receives little, and cutting below that would spiral. */
+            double base = fmax(t->acked_bps, DECREASE_FLOOR * t->estimate_bps);
             t->estimate_bps = DECREASE_FACTOR * base;
             t->last_decrease_us = now_us;
             t->limit_until_us = now_us + LIMIT_HOLD_US;

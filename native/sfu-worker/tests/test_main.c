@@ -271,6 +271,34 @@ static void test_twcc_estimator(void) {
     CHECK(limit > 0 && limit < 1000000);
 }
 
+/* Jitter is not congestion: packets delayed by a random 0-40 ms each (in order, as on Wi-Fi or a
+ * mobile link) at a steady 1 Mbps never trip overuse or limit the rate. */
+static void test_twcc_jitter(void) {
+    static twcc_tx_t tx;
+    static twcc_rx_t rx;
+    twcc_tx_init(&tx, 1000000);
+    memset(&rx, 0, sizeof(rx));
+    int64_t now = 1000000, last_arrival = 0;
+    uint32_t lcg = 12345;
+    uint8_t fb[1500];
+    for (int ms = 0; ms < 10000; ms += 10) {
+        lcg = lcg * 1103515245u + 12345u;
+        int64_t arrival = now + 20000 + (int64_t)((lcg >> 16) % 40000);
+        if (arrival < last_arrival) arrival = last_arrival;
+        last_arrival = arrival;
+        uint16_t seq = twcc_tx_on_send(&tx, 1250, now);
+        twcc_rx_on_packet(&rx, seq, arrival);
+        now += 10000;
+        if (ms % 100 == 90) {
+            size_t n = twcc_rx_build_feedback(&rx, fb, sizeof(fb), 1, 2);
+            if (n) twcc_tx_on_feedback(&tx, fb, n, now + 60000, 150000, 8000000);
+        }
+    }
+    CHECK(tx.feedback_count > 90);
+    CHECK(tx.last_decrease_us == 0);
+    CHECK(twcc_tx_limit_bps(&tx, now) == 0);
+}
+
 /* Two spatial layers in one temporal unit come out of the recorder as one IVF frame with a VP9
  * superframe index, so decoders see both layers instead of only the smallest. */
 static void test_ivf_superframe(void) {
@@ -317,6 +345,7 @@ int main(void) {
     test_ivf_superframe();
     test_twcc_feedback();
     test_twcc_estimator();
+    test_twcc_jitter();
     test_stun_roundtrip();
     test_crc32();
     test_vp8();

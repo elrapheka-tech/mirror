@@ -76,6 +76,11 @@ typedef struct {
     int trend_n, trend_head;
     int num_deltas;
     double prev_trend;
+    /* Queueing delay is the smoothed delay above its recent floor; jitter is how far single
+     * groups stray from the smoothed delay. Overuse needs a queue that stands out from jitter. */
+    double base_ms;
+    double jitter_ms;
+    int64_t prev_group_arrival_us;
 
     /* Overuse detector. */
     double threshold;
