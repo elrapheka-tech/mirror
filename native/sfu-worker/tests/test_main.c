@@ -207,6 +207,29 @@ static void test_pacer(void) {
     pacer_free(&p);
 }
 
+/* On a link too slow even for the voices, audio still goes out, all of it and on time, and
+ * video waits; the debt this runs up is bounded, so video resumes once the link allows. */
+static void test_pacer_voice(void) {
+    pacer_t p;
+    pacer_init(&p, g_cfg.min_bps);
+    p.estimate_bps = 20000; /* a third of one voice */
+    uint8_t voice[160], video[1200];
+    memset(voice, 0, sizeof(voice));
+    memset(video, 0, sizeof(video));
+    g_sent = 0;
+    uint64_t t = 1000;
+    for (int i = 0; i < 200; i++, t += 20) { /* 4 s of 20 ms Opus packets */
+        CHECK(pacer_enqueue(&p, PRIO_AUDIO, voice, sizeof(voice), t));
+        pacer_enqueue(&p, PRIO_BASE, video, sizeof(video), t);
+        pacer_drain(&p, t, count_send, NULL);
+    }
+    CHECK(p.q[PRIO_AUDIO].count == 0);
+    CHECK(g_sent >= 200);       /* every voice packet left the moment it was drained */
+    CHECK(g_sent < 200 + 40);   /* video got roughly what the rate leaves, not more */
+    CHECK(p.credit_bytes >= -3000);
+    pacer_free(&p);
+}
+
 /* Feedback round trip: arrivals in, statuses and arrival spacing back out, across a sequence
  * wrap and a lost packet. */
 static void test_twcc_feedback(void) {
@@ -352,6 +375,7 @@ int main(void) {
     test_vp9();
     test_rtp();
     test_pacer();
+    test_pacer_voice();
     if (g_failures) {
         fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

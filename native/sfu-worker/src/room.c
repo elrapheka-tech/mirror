@@ -17,7 +17,7 @@
 #include <strings.h>
 
 #define SERVER_SSRC 0x6D697272u /* "mirr": sender SSRC for our feedback packets */
-#define HISTORY_SIZE 256
+#define HISTORY_SIZE 512
 #define MAX_PINS 16
 #define ID_MAX 64
 #define SRTP_BUF (1500 + SRTP_MAX_TRAILER_LEN + 64)
@@ -511,6 +511,7 @@ static void forward_audio(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, 
         slot->last_seq = seq;
         slot->last_ts = ts;
     }
+    history_store(s, out, n, now); /* receivers that negotiate audio NACK get losses resent */
     pacer_enqueue(&s->pacer, PRIO_AUDIO, out, n, now);
 }
 
@@ -654,7 +655,14 @@ static void send_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, con
 
 static void on_audio(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
     room_t *r = p->room;
-    rx_stats_update(&p->astats, pkt->ssrc, pkt->seq);
+    uint16_t gap = rx_stats_update(&p->astats, pkt->ssrc, pkt->seq);
+    if (gap > 0 && gap <= 16) {
+        /* Voice lost on the way in is asked for again; a sender without audio NACK ignores it. */
+        uint16_t missing[16];
+        for (uint16_t i = 0; i < gap; i++) missing[i] = (uint16_t)(pkt->seq - gap + i);
+        uint8_t b[96];
+        send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
+    }
     const uint8_t *level;
     if (p->audio_level_ext && rtp_find_ext(pkt, p->audio_level_ext, &level) >= 1)
         update_level(p, level[0] & 0x7F, now);
@@ -841,7 +849,8 @@ static void handle_nack(participant_t *s, uint32_t media, uint16_t seq, uint64_t
         h->rtx_count++;
         uint8_t copy[1500];
         memcpy(copy, h->data, h->len);
-        pacer_enqueue(&s->pacer, PRIO_RTX_KEY, copy, h->len, now);
+        bool voice = (copy[1] & 0x7F) == s->sub_audio_pt;
+        pacer_enqueue(&s->pacer, voice ? PRIO_AUDIO : PRIO_RTX_KEY, copy, h->len, now);
         return;
     }
 }

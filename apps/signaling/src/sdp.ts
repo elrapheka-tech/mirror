@@ -287,6 +287,8 @@ export function buildAnswer(a: AnswerParams): string {
       if (section === plan.pubAudio && plan.audioLevelExtId) {
         out.push(`a=extmap:${plan.audioLevelExtId} ${AUDIO_LEVEL_URI}`);
       }
+      // A lost voice packet is asked for again; the server keeps recent audio to resend.
+      out.push(`a=rtcp-fb:${pt} nack`);
       if (twcc) out.push(`a=rtcp-fb:${pt} transport-cc`);
     } else {
       out.push(`a=rtpmap:${pt} ${plan.videoCodec.toUpperCase()}/90000`);

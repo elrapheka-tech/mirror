@@ -76,6 +76,11 @@ Recommended sender settings, which the web app uses:
 - **RTCP sender reports** on every stream it sends you, translated from the publishers' own,
   so receivers can align audio and video.
 - NACK, PLI, and FIR on video.
+- **NACK on audio** (`a=rtcp-fb:<pt> nack` on Opus). The server asks for voice packets lost on
+  the way in and resends voice it forwarded when you NACK it. It is optional: a client that
+  ignores it just loses those packets, as before. libwebrtc-based clients honour it as is.
+- Voice is never dropped or delayed by the server's pacing, even when your download is too slow
+  for everything: video steps down or pauses instead.
 
 ## Slots
 

@@ -81,15 +81,12 @@ bool pacer_enqueue(pacer_t *p, int prio, const uint8_t *data, size_t len, uint64
             }
         }
         if (victim < 0) {
-            if (prio == PRIO_AUDIO && p->q[PRIO_AUDIO].count) victim = PRIO_AUDIO;
-            else {
-                p->drops_budget++;
-                count_drop(p, now);
-                return false;
-            }
+            if (prio == PRIO_AUDIO) break; /* over budget with voice alone: send it anyway */
+            p->drops_budget++;
+            count_drop(p, now);
+            return false;
         }
-        qpkt_t *old = victim == PRIO_AUDIO ? ring_pop_front(&p->q[victim])
-                                           : ring_pop_back(&p->q[victim]);
+        qpkt_t *old = ring_pop_back(&p->q[victim]);
         p->queued_bytes -= old->len;
         free(old);
         p->drops_budget++;
@@ -146,7 +143,8 @@ void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user) {
             return;
         }
         qpkt_t *head = p->q[prio].items[p->q[prio].head];
-        if (now - head->enqueued_ms > (uint64_t)queue_limit_ms(prio) + QUEUE_SLACK_MS) {
+        bool voice = prio == PRIO_AUDIO;
+        if (!voice && now - head->enqueued_ms > (uint64_t)queue_limit_ms(prio) + QUEUE_SLACK_MS) {
             ring_pop_front(&p->q[prio]);
             p->queued_bytes -= head->len;
             free(head);
@@ -154,10 +152,11 @@ void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user) {
             count_drop(p, now);
             continue;
         }
-        if (p->credit_bytes <= 0) return;
+        if (!voice && p->credit_bytes <= 0) return;
         ring_pop_front(&p->q[prio]);
         p->queued_bytes -= head->len;
         p->credit_bytes -= head->len;
+        if (p->credit_bytes < -burst) p->credit_bytes = -burst; /* voice over the rate: no debt */
         send(user, head->data, head->len);
         p->sent_since_loss++;
         free(head);

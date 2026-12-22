@@ -55,8 +55,10 @@ typedef void (*pacer_send_fn)(void *user, uint8_t *data, size_t len);
 
 void pacer_init(pacer_t *p, double start_bps);
 void pacer_free(pacer_t *p);
-/* Copies the packet in. Under pressure drops lower-priority packets first; audio is never
- * dropped to make room for video. Returns false if this packet was dropped. */
+/* Copies the packet in. Under pressure drops lower-priority packets first. Audio is never
+ * dropped, expired or held for credit: it is a small share of any link and a gap in it is what
+ * people notice first, so it goes out first and video waits for what is left. Returns false if
+ * this packet was dropped. */
 bool pacer_enqueue(pacer_t *p, int prio, const uint8_t *data, size_t len, uint64_t now);
 /* Sends what the budget allows; packets older than the queue limit are dropped, never sent late. */
 void pacer_drain(pacer_t *p, uint64_t now, pacer_send_fn send, void *user);
