@@ -28,9 +28,6 @@
 #define VIDEO_TS_STEP 3000 /* ~33 ms at 90 kHz, inserted when a slot switches source */
 #define AUDIO_TS_STEP 960  /* 20 ms at 48 kHz */
 #define SCREEN_REMB_BPS 1500000 /* extra send budget a presenter gets for the shared screen */
-/* Retransmitted packets are queued with CC=1 in the first byte so the send path knows not to
- * record them in history again; the bit is cleared before encryption. */
-#define RTX_MARK 0x01
 
 static uint64_t g_tl_drops;
 static uint64_t g_sl_drops;
@@ -55,6 +52,15 @@ worker_config_t g_cfg = {
 typedef struct participant participant_t;
 typedef struct room room_t;
 
+#define SEQ_MAP 256 /* incoming packets remembered per slot; a resend comes within one RTT */
+
+typedef struct {
+    uint16_t in; /* the incoming sequence number this entry is for */
+    uint16_t seq_off;
+    uint16_t pid_off;
+    bool used;
+} seq_map_t;
+
 typedef struct {
     participant_t *src;
     uint32_t ssrc;
@@ -65,6 +71,11 @@ typedef struct {
     uint64_t assigned_ms;
     uint16_t seq_off;
     uint32_t ts_off;
+    /* The offsets each recent incoming packet got, so one that arrives late (resent after a
+     * loss on the way here) is numbered as it would have been on time; see place_late. */
+    bool mapped;
+    uint16_t max_in;
+    seq_map_t map[SEQ_MAP];
     uint16_t last_seq;
     uint32_t last_ts;
     uint16_t pid_off;
@@ -404,12 +415,9 @@ static void history_store(participant_t *s, const uint8_t *data, size_t len, uin
 static void pacer_send(void *user, uint8_t *data, size_t len) {
     participant_t *s = user;
     if (!s->srtp_ready || !s->has_addr) return;
-    bool rtx = data[0] & RTX_MARK;
-    data[0] &= (uint8_t)~RTX_MARK;
     /* Every packet on the wire, retransmissions included, gets the next transport-wide number. */
     if (s->twcc_ext && s->ttx && (data[0] & 0x10) && len >= 20 && rd16(data + 12) == 0xBEDE)
         wr16(data + RTP_TWCC_SEQ_OFFSET, twcc_tx_on_send(s->ttx, len, (int64_t)(uv_hrtime() / 1000)));
-    if (!rtx && (data[1] & 0x7F) == s->sub_video_pt) history_store(s, data, len, now_ms());
     uint8_t buf[SRTP_BUF];
     memcpy(buf, data, len);
     int l = (int)len;
@@ -516,6 +524,39 @@ static bool has_spatial_layers(const participant_t *src, uint64_t now) {
     return src->upper_layer_ms && now - src->upper_layer_ms < SPATIAL_RECENT_MS;
 }
 
+static void send_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, const vpx_desc_t *d,
+                       uint16_t seq_off, uint16_t pid_off, int prio, uint64_t now);
+
+/* Notes the offsets an in-order incoming packet got, after any drop it caused. */
+static void note_in(slot_t *slot, uint16_t in) {
+    slot->map[in % SEQ_MAP] =
+        (seq_map_t){.in = in, .seq_off = slot->seq_off, .pid_off = slot->pid_off, .used = true};
+    if (!slot->mapped || seq_newer(in, slot->max_in)) slot->max_in = in;
+    slot->mapped = true;
+}
+
+static bool is_late(const slot_t *slot, uint16_t in) {
+    return slot->mapped && !seq_newer(in, slot->max_in);
+}
+
+/* Every packet dropped in order (an upper layer, padding) shifts the offsets of the ones after
+ * it. A late packet takes the offsets of the nearest earlier one, which is where its place was
+ * left open. Returns false when it has no place: seen already, or too old to tell. */
+static bool place_late(const slot_t *slot, uint16_t in, uint16_t *seq_off, uint16_t *pid_off) {
+    const seq_map_t *e = &slot->map[in % SEQ_MAP];
+    if (e->used && e->in == in) return false;
+    for (uint16_t back = 1; back < SEQ_MAP; back++) {
+        uint16_t q = (uint16_t)(in - back);
+        e = &slot->map[q % SEQ_MAP];
+        if (e->used && e->in == q) {
+            *seq_off = e->seq_off;
+            *pid_off = e->pid_off;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
                           const vpx_desc_t *d, uint64_t now) {
     if (slot->need_keyframe) {
@@ -524,6 +565,9 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
             return;
         }
         slot->need_keyframe = false;
+        /* New offsets: nothing from before this keyframe can be placed any more. */
+        memset(slot->map, 0, sizeof(slot->map));
+        slot->mapped = false;
         slot->seq_off = (uint16_t)(slot->last_seq + 1 - pkt->seq);
         slot->ts_off = slot->last_ts + VIDEO_TS_STEP - pkt->ts;
         slot->sr_due = true;
@@ -531,6 +575,14 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         slot->cur_tid = slot->want_tid;
         if (d->has_picture_id) slot->pid_off = (uint16_t)(slot->last_pid + 1 - d->picture_id);
         if (d->has_tl0picidx) slot->tl0_off = (uint8_t)(slot->last_tl0 + 1 - d->tl0picidx);
+    }
+    uint16_t seq_off, pid_off;
+    if (is_late(slot, pkt->seq)) {
+        /* Layers are chosen as of now; one no longer forwarded leaves its gap, between frames. */
+        if (!place_late(slot, pkt->seq, &seq_off, &pid_off)) return;
+        if (d->tid > slot->cur_tid || d->sid > slot->cur_sid) return;
+        send_video(s, slot, pkt, d, seq_off, pid_off, PRIO_RTX_KEY, now);
+        return;
     }
     /* A VP9 superframe starts with spatial layer 0; its picture id and TL0PICIDX cover every
      * layer in it, so only that start counts as a new picture. */
@@ -549,16 +601,24 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     if (d->tid > slot->cur_tid) {
         slot->seq_off--;
         if (picture_start) slot->pid_off--;
+        note_in(slot, pkt->seq);
         g_tl_drops++;
         return;
     }
     if (d->sid > slot->cur_sid) {
         slot->seq_off--;
+        note_in(slot, pkt->seq);
         g_sl_drops++;
         return;
     }
+    note_in(slot, pkt->seq);
+    int prio = slot->frame_key ? PRIO_RTX_KEY : d->tid == 0 ? PRIO_BASE : PRIO_ENH;
+    send_video(s, slot, pkt, d, slot->seq_off, slot->pid_off, prio, now);
+}
 
-    uint16_t seq = (uint16_t)(pkt->seq + slot->seq_off);
+static void send_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt, const vpx_desc_t *d,
+                       uint16_t seq_off, uint16_t pid_off, int prio, uint64_t now) {
+    uint16_t seq = (uint16_t)(pkt->seq + seq_off);
     uint32_t ts = pkt->ts + slot->ts_off;
     uint8_t out[1500];
     if (pkt->payload_len > sizeof(out) - 20) return;
@@ -573,7 +633,7 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
     uint16_t pid = 0;
     uint8_t tl0 = 0;
     if (d->has_picture_id) {
-        pid = (uint16_t)((d->picture_id + slot->pid_off) & vpx_picture_id_mask(d));
+        pid = (uint16_t)((d->picture_id + pid_off) & vpx_picture_id_mask(d));
         vpx_write_picture_id(payload, d, pid);
     }
     if (d->has_tl0picidx) {
@@ -586,7 +646,9 @@ static void forward_video(participant_t *s, slot_t *slot, const rtp_pkt_t *pkt,
         if (d->has_picture_id) slot->last_pid = pid;
         if (d->has_tl0picidx) slot->last_tl0 = tl0;
     }
-    int prio = slot->frame_key ? PRIO_RTX_KEY : d->tid == 0 ? PRIO_BASE : PRIO_ENH;
+    /* Kept from here, not from the wire: a packet the pacer drops can still be resent on NACK,
+     * so the frame it belongs to recovers without waiting for a keyframe. */
+    history_store(s, out, n, now);
     pacer_enqueue(&s->pacer, prio, out, n, now);
 }
 
@@ -628,18 +690,24 @@ static void on_audio(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
 /* Browsers probe for bandwidth with padding-only packets on the media stream. They carry no
  * picture and are not forwarded, so each viewer's sequence numbers close up over them, as over a
  * dropped layer; a gap would have the viewer wait for a packet that never comes. */
-static void skip_padding(participant_t *p, bool screen) {
+static void skip_in(slot_t *slot, uint16_t in) {
+    if (is_late(slot, in)) return; /* its place is already a gap, between frames */
+    slot->seq_off--;
+    note_in(slot, in);
+}
+
+static void skip_padding(participant_t *p, uint16_t in, bool screen) {
     room_t *r = p->room;
     for (int i = 0; i < r->nmembers; i++) {
         participant_t *s = r->members[i];
         if (s == p) continue;
         if (screen) {
-            if (s->sslot.src == p) s->sslot.seq_off--;
+            if (s->sslot.src == p) skip_in(&s->sslot, in);
             continue;
         }
         for (int k = 0; k < MAX_VSLOTS; k++) {
             if (s->vslot[k].src == p) {
-                s->vslot[k].seq_off--;
+                skip_in(&s->vslot[k], in);
                 break;
             }
         }
@@ -656,7 +724,7 @@ static void on_video(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
     }
     if (pkt->payload_len == 0) {
-        skip_padding(p, false);
+        skip_padding(p, pkt->seq, false);
         return;
     }
     vpx_desc_t d;
@@ -703,7 +771,7 @@ static void on_screen(participant_t *p, const rtp_pkt_t *pkt, uint64_t now) {
         send_rtcp(p, b, rtcp_build_nack(b, SERVER_SSRC, pkt->ssrc, missing, gap));
     }
     if (pkt->payload_len == 0) {
-        if (r->presenter == p) skip_padding(p, true);
+        if (r->presenter == p) skip_padding(p, pkt->seq, true);
         return;
     }
     vpx_desc_t d;
@@ -773,7 +841,6 @@ static void handle_nack(participant_t *s, uint32_t media, uint16_t seq, uint64_t
         h->rtx_count++;
         uint8_t copy[1500];
         memcpy(copy, h->data, h->len);
-        copy[0] |= RTX_MARK;
         pacer_enqueue(&s->pacer, PRIO_RTX_KEY, copy, h->len, now);
         return;
     }
@@ -1017,7 +1084,7 @@ void room_on_packet(const struct sockaddr *from, uint8_t *buf, size_t len) {
     if (p->twcc_ext && p->trx) {
         const uint8_t *v;
         if (rtp_find_ext(&pkt, p->twcc_ext, &v) == 2)
-            twcc_rx_on_packet(p->trx, rd16(v), (int64_t)(uv_hrtime() / 1000));
+            twcc_rx_on_packet(p->trx, rd16(v), net_arrival_us());
     }
     if (p->pub_audio_pt && pkt.pt == p->pub_audio_pt) on_audio(p, &pkt, now);
     else if (p->pub_video_pt && pkt.pt == p->pub_video_pt) {

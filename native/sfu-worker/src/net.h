@@ -17,6 +17,8 @@ typedef struct {
 extern net_stats_t g_net_stats;
 
 int net_init(uv_loop_t *loop, const char *bind_ip, int port, net_packet_fn on_packet);
+/* When the datagram being handled reached this machine, on the uv_hrtime clock (microseconds). */
+int64_t net_arrival_us(void);
 /* Sends immediately (STUN, DTLS, RTCP). */
 void net_send(const struct sockaddr *to, const uint8_t *buf, size_t len);
 /* Queues a datagram for the next flush; flushes on its own when the batch is full. */

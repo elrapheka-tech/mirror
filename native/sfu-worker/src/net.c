@@ -3,7 +3,9 @@
 
 #include <errno.h>
 #include <netinet/in.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 
 #define BATCH_MAX 64
 #define DATAGRAM_MAX 1600
@@ -12,9 +14,11 @@
 net_stats_t g_net_stats;
 
 static uv_udp_t g_udp;
+static uv_poll_t g_poll;
 static uv_os_fd_t g_fd = -1;
 static net_packet_fn g_on_packet;
 static uint8_t g_rx_buf[65536];
+static int64_t g_arrival_us;
 
 typedef struct {
     struct sockaddr_storage to;
@@ -30,17 +34,49 @@ static socklen_t addr_len(const struct sockaddr *sa) {
     return sa->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
 }
 
-static void alloc_cb(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
-    buf->base = (char *)g_rx_buf;
-    buf->len = sizeof(g_rx_buf);
+int64_t net_arrival_us(void) {
+    return g_arrival_us;
 }
 
-static void recv_cb(uv_udp_t *h, ssize_t nread, const uv_buf_t *buf, const struct sockaddr *addr,
-                    unsigned flags) {
-    if (nread <= 0 || !addr) return;
-    g_net_stats.rx_packets++;
-    g_net_stats.rx_bytes += (uint64_t)nread;
-    g_on_packet(addr, (uint8_t *)buf->base, (size_t)nread);
+/* The kernel's receive time, moved onto the monotonic clock by how long ago it was. */
+static int64_t arrival_us(struct msghdr *msg, int64_t now_us) {
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_TIMESTAMP) continue;
+        struct timeval tv, wall;
+        memcpy(&tv, CMSG_DATA(c), sizeof(tv));
+        gettimeofday(&wall, NULL);
+        int64_t age = (int64_t)(wall.tv_sec - tv.tv_sec) * 1000000 + (wall.tv_usec - tv.tv_usec);
+        if (age < 0 || age > 1000000) break; /* the wall clock stepped */
+        return now_us - age;
+    }
+    return now_us;
+}
+
+/* Drains the socket. Each datagram carries the time it reached this machine, so a busy loop
+ * does not show up in transport-cc feedback as network delay. */
+static void poll_cb(uv_poll_t *h, int status, int events) {
+    if (status < 0 || !(events & UV_READABLE)) return;
+    for (int i = 0; i < 256; i++) {
+        struct sockaddr_storage from;
+        struct iovec iov = {.iov_base = g_rx_buf, .iov_len = sizeof(g_rx_buf)};
+        union {
+            struct cmsghdr align;
+            uint8_t buf[CMSG_SPACE(sizeof(struct timeval))];
+        } control;
+        struct msghdr msg = {.msg_name = &from,
+                             .msg_namelen = sizeof(from),
+                             .msg_iov = &iov,
+                             .msg_iovlen = 1,
+                             .msg_control = control.buf,
+                             .msg_controllen = sizeof(control.buf)};
+        ssize_t nread = recvmsg(g_fd, &msg, 0);
+        if (nread < 0) return; /* EAGAIN: drained */
+        if (nread == 0) continue;
+        g_net_stats.rx_packets++;
+        g_net_stats.rx_bytes += (uint64_t)nread;
+        g_arrival_us = arrival_us(&msg, (int64_t)(uv_hrtime() / 1000));
+        g_on_packet((const struct sockaddr *)&from, g_rx_buf, (size_t)nread);
+    }
 }
 
 int net_init(uv_loop_t *loop, const char *bind_ip, int port, net_packet_fn on_packet) {
@@ -62,7 +98,13 @@ int net_init(uv_loop_t *loop, const char *bind_ip, int port, net_packet_fn on_pa
     size = SOCKET_BUFFER;
     uv_recv_buffer_size((uv_handle_t *)&g_udp, &size);
     uv_fileno((uv_handle_t *)&g_udp, &g_fd);
-    return uv_udp_recv_start(&g_udp, alloc_cb, recv_cb);
+    int on = 1;
+    if (setsockopt(g_fd, SOL_SOCKET, SO_TIMESTAMP, &on, sizeof(on)) != 0)
+        LOG("no receive timestamps (%s); arrival times are taken when packets are read",
+            strerror(errno));
+    /* Read with recvmsg ourselves: libuv's UDP reads do not pass the timestamp on. */
+    uv_poll_init_socket(loop, &g_poll, g_fd);
+    return uv_poll_start(&g_poll, UV_READABLE, poll_cb);
 }
 
 void net_send(const struct sockaddr *to, const uint8_t *buf, size_t len) {
