@@ -15,6 +15,7 @@
     "test:native": "ctest --test-dir build/native --output-on-failure",
     "dev": "node --env-file-if-exists=.env apps/signaling/src/main.ts",
     "start": "node --env-file-if-exists=.env apps/signaling/src/main.ts",
+    "control": "node --env-file-if-exists=.env.control apps/control/src/main.ts",
     "cleanup": "node --env-file-if-exists=.env apps/egress/src/cli.ts",
     "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
     "build:client": "tsc -p packages/client/tsconfig.build.json",

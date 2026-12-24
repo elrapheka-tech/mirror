@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)" />
+    <title>Mirror</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="appbar"><a class="brand" href="/" translate="no">Mirror</a></header>
+
+    <main id="main">
+      <!-- Sign up -->
+      <section class="view" id="view-signup" hidden>
+        <h1>Set up your own video rooms</h1>
+        <p class="lede">
+          Your own Mirror server, on your own subdomain, with an API key for the SDK. Nothing is
+          shared with anyone else's.
+        </p>
+        <form id="signup-form" novalidate>
+          <label>Organisation <input name="orgName" autocomplete="organization" required /></label>
+          <label>
+            Address
+            <span class="slug-row">
+              <input
+                name="slug"
+                inputmode="url"
+                spellcheck="false"
+                autocapitalize="none"
+                required
+              />
+              <span class="slug-suffix" id="slug-suffix"></span>
+            </span>
+            <small class="hint" id="slug-hint"
+              >3 to 32 characters: lowercase letters, digits, and dashes.</small
+            >
+          </label>
+          <label>Your name <input name="name" autocomplete="name" required /></label>
+          <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+          <label>
+            Password
+            <input
+              name="password"
+              type="password"
+              autocomplete="new-password"
+              minlength="8"
+              required
+            />
+            <small class="hint"
+              >At least 8 characters. You will use it to sign in to your server too.</small
+            >
+          </label>
+          <p class="error" id="signup-error" hidden></p>
+          <button type="submit" class="primary">Create my server</button>
+        </form>
+        <p class="aside">Already have one? <a href="#" data-go="signin">Sign in</a></p>
+      </section>
+
+      <!-- Sign in -->
+      <section class="view" id="view-signin" hidden>
+        <h1>Sign in</h1>
+        <form id="signin-form" novalidate>
+          <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+          <label
+            >Password
+            <input name="password" type="password" autocomplete="current-password" required
+          /></label>
+          <p class="error" id="signin-error" hidden></p>
+          <button type="submit" class="primary">Sign in</button>
+        </form>
+        <p class="aside">Need a server? <a href="#" data-go="signup">Create one</a></p>
+      </section>
+
+      <!-- Confirm your email -->
+      <section class="view" id="view-verify" hidden>
+        <h1>Check your email</h1>
+        <p class="lede">
+          We sent a confirmation link to <strong id="verify-email"></strong>. Your server is built
+          once you confirm.
+        </p>
+        <button class="secondary" id="resend">Send it again</button>
+        <p class="ok" id="resend-ok" hidden>Sent.</p>
+      </section>
+
+      <!-- Dashboard -->
+      <section class="view" id="view-dashboard" hidden>
+        <div class="dash-head">
+          <h1>Your servers</h1>
+          <button class="link" id="signout">Sign out</button>
+        </div>
+        <div id="orgs"></div>
+        <p class="error" id="dash-error" hidden></p>
+
+        <details class="account">
+          <summary>Change your password</summary>
+          <form id="password-form" novalidate>
+            <label
+              >Current password
+              <input name="current" type="password" autocomplete="current-password" required
+            /></label>
+            <label
+              >New password
+              <input name="next" type="password" autocomplete="new-password" minlength="8" required
+            /></label>
+            <p class="hint">
+              This is your sign-in here. Your server keeps its own password — change that under
+              Settings &gt; Account on the server itself.
+            </p>
+            <p class="error" id="password-error" hidden></p>
+            <p class="ok" id="password-ok" hidden>Changed. Other sessions are signed out.</p>
+            <button type="submit" class="secondary">Change password</button>
+          </form>
+        </details>
+      </section>
+    </main>
+
+    <template id="tpl-org">
+      <article class="org">
+        <header>
+          <h2 class="org-name"></h2>
+          <span class="status"></span>
+        </header>
+        <p class="org-url"></p>
+        <p class="org-note"></p>
+        <dl class="keys" hidden>
+          <dt>Server URL</dt>
+          <dd><code class="k-url"></code></dd>
+          <dt>API key <small>(backend only — never ship it to a browser)</small></dt>
+          <dd>
+            <code class="k-api secret">••••••••••••</code>
+            <button class="link k-reveal">Show</button>
+          </dd>
+        </dl>
+        <div class="usage" hidden>
+          <h3>This month</h3>
+          <div class="bars"></div>
+          <p class="usage-note"></p>
+        </div>
+
+        <details class="origins" hidden>
+          <summary>Allowed browser origins</summary>
+          <p class="hint">
+            Only needed when your own site loads the SDK from a different address than the server.
+            One per line, scheme and host only. Saving restarts the server, which drops anyone in a
+            call.
+          </p>
+          <textarea
+            class="origins-input"
+            rows="3"
+            spellcheck="false"
+            placeholder="https://app.example.com"
+          ></textarea>
+          <p class="error origins-error" hidden></p>
+          <p class="ok origins-ok" hidden></p>
+          <button class="secondary act-origins">Save origins</button>
+        </details>
+
+        <pre class="snippet" hidden></pre>
+        <div class="org-actions">
+          <a class="secondary k-open" hidden>Open</a>
+          <button class="secondary act-retry" hidden>Try again</button>
+          <button class="secondary act-suspend" hidden>Suspend</button>
+          <button class="secondary act-resume" hidden>Resume</button>
+          <button class="secondary act-rotate" hidden>New API key</button>
+          <button class="danger act-delete" hidden>Delete</button>
+        </div>
+      </article>
+    </template>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

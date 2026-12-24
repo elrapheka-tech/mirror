@@ -24,6 +24,15 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  apps/control:
+    dependencies:
+      '@mirror/signaling':
+        specifier: workspace:*
+        version: link:../signaling
+      nodemailer:
+        specifier: 10.6.3
+        version: 10.6.3
+
   apps/egress:
     dependencies:
       '@anthropic-ai/sdk':

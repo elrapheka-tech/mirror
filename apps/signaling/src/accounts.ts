@@ -36,7 +36,7 @@ interface InviteRecord {
   userId?: string;
 }
 
-interface AccountsFile {
+export interface AccountsFile {
   version: 1;
   users: UserRecord[];
   invites: InviteRecord[];
@@ -85,13 +85,13 @@ function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
   );
 }
 
-async function hashPassword(password: string): Promise<string> {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
   const key = await scryptAsync(password, salt);
   return `scrypt$${salt.toString('base64url')}$${key.toString('base64url')}`;
 }
 
-async function checkPassword(password: string, stored: string): Promise<boolean> {
+export async function checkPassword(password: string, stored: string): Promise<boolean> {
   const [scheme, salt, hash] = stored.split('$');
   if (scheme !== 'scrypt' || !salt || !hash) return false;
   const expected = Buffer.from(hash, 'base64url');
@@ -101,6 +101,32 @@ async function checkPassword(password: string, stored: string): Promise<boolean>
 
 /** Spent on unknown emails too, so a login's timing does not reveal which addresses exist. */
 const DUMMY_HASH = hashPassword(randomUUID());
+
+/**
+ * The contents of a fresh `accounts.json` holding one admin, for a server that has not started
+ * yet. The control plane writes this into a new instance's data volume so the admin account is
+ * already taken: otherwise the first visitor to a fresh instance claims it through `/auth/setup`.
+ *
+ * It takes a hash, not a password, so a caller that already holds one (the control plane keeps
+ * the owner's for its own sign-in) never has to keep the password itself to seed an instance.
+ */
+export function seedAdminAccounts(input: { email: string; name: string; passwordHash: string }): AccountsFile {
+  return {
+    version: 1,
+    users: [
+      {
+        id: randomUUID(),
+        email: normalizeEmail(input.email),
+        name: cleanName(input.name),
+        role: 'admin',
+        passwordHash: input.passwordHash,
+        sessionVersion: 1,
+        createdAt: Date.now(),
+      },
+    ],
+    invites: [],
+  };
+}
 
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('base64url');
@@ -112,13 +138,13 @@ export function normalizeEmail(raw: unknown): string {
   return email;
 }
 
-function cleanName(raw: unknown): string {
+export function cleanName(raw: unknown): string {
   const name = String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 64);
   if (!name) throw new AccountError('Enter your name.');
   return name;
 }
 
-function cleanPassword(raw: unknown): string {
+export function cleanPassword(raw: unknown): string {
   const password = String(raw ?? '');
   if (password.length < MIN_PASSWORD) throw new AccountError(`Use a password of at least ${MIN_PASSWORD} characters.`);
   if (password.length > MAX_PASSWORD) throw new AccountError(`Use a password of at most ${MAX_PASSWORD} characters.`);

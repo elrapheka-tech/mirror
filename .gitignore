@@ -8,3 +8,4 @@ data/
 .DS_Store
 test-results/
 .pnpm-store/
+.env.control

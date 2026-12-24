@@ -1,0 +1,413 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --bg: #f7f7f8;
+  --panel: #ffffff;
+  --line: #e2e2e6;
+  --text: #17171a;
+  --muted: #6a6a73;
+  --accent: #2f6df6;
+  --accent-text: #ffffff;
+  --danger: #c0372b;
+  --ok: #1d7a4b;
+  --radius: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e0e10;
+    --panel: #18181b;
+    --line: #2a2a2f;
+    --text: #ececf0;
+    --muted: #9a9aa4;
+    --accent: #5b8cff;
+    --accent-text: #0e0e10;
+    --danger: #ef6a5c;
+    --ok: #4ac585;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    15px/1.55 system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+}
+
+.appbar {
+  display: flex;
+  align-items: center;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: inherit;
+  text-decoration: none;
+}
+
+#main {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 36px 20px 80px;
+}
+
+h1 {
+  font-size: 1.6rem;
+  letter-spacing: -0.02em;
+  margin: 0 0 8px;
+}
+
+h2 {
+  font-size: 1.05rem;
+  margin: 0;
+}
+
+.lede {
+  color: var(--muted);
+  margin: 0 0 24px;
+}
+
+form {
+  display: grid;
+  gap: 16px;
+}
+
+label {
+  display: grid;
+  gap: 6px;
+  font-weight: 550;
+}
+
+input {
+  font: inherit;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  width: 100%;
+}
+
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.slug-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slug-suffix {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hint,
+small {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.hint.bad {
+  color: var(--danger);
+}
+
+.hint.good {
+  color: var(--ok);
+}
+
+button,
+.secondary {
+  font: inherit;
+  font-weight: 550;
+  padding: 9px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+button[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.error {
+  color: var(--danger);
+  margin: 0;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.aside {
+  margin-top: 22px;
+  color: var(--muted);
+}
+
+a {
+  color: var(--accent);
+}
+
+.dash-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.org {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 18px;
+  margin-bottom: 16px;
+}
+
+.org > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.status {
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
+.status.active {
+  color: var(--ok);
+  border-color: currentColor;
+}
+
+.status.failed {
+  color: var(--danger);
+  border-color: currentColor;
+}
+
+.org-url {
+  margin: 8px 0 0;
+}
+
+.org-note {
+  color: var(--muted);
+  margin: 6px 0 0;
+}
+
+.org-note:empty {
+  display: none;
+}
+
+.keys {
+  margin: 16px 0 0;
+  display: grid;
+  gap: 4px;
+}
+
+.keys dt {
+  font-weight: 550;
+  margin-top: 10px;
+}
+
+.keys dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 7px;
+  word-break: break-all;
+}
+
+.snippet {
+  margin: 14px 0 0;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  overflow-x: auto;
+}
+
+.org-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.spin {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Usage bars */
+.usage {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.usage h3 {
+  font-size: 0.86rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: 11rem 1fr auto;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 7px;
+  font-size: 0.9rem;
+}
+
+.bar-label {
+  color: var(--muted);
+}
+
+.bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  border-radius: 999px;
+}
+
+.bar-fill.near {
+  background: #d79b २;
+  background: #d79b22;
+}
+
+.bar-fill.over {
+  background: var(--danger);
+}
+
+.bar-figure {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bar-figure.wide {
+  grid-column: 2 / span 2;
+  color: var(--muted);
+}
+
+.usage-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.usage-note:empty {
+  display: none;
+}
+
+/* Allowed origins, and the account panel */
+.origins,
+.account {
+  margin-top: 16px;
+}
+
+.account {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 14px 18px;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+
+details[open] > summary {
+  margin-bottom: 10px;
+}
+
+textarea {
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86rem;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.origins button {
+  margin-top: 10px;
+}
+
+.account form {
+  max-width: 24rem;
+}

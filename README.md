@@ -27,6 +27,8 @@ Mirror is an SFU: each person sends one audio and one video track, and the serve
 - Transport-wide congestion control in both directions: the server reports arrival times so each browser's own estimator sizes its upload, and it reads viewers' reports to back off a download before a building queue turns into loss.
 - Recordings made before AI was set up, or whose transcription failed, can be transcribed from the recording page.
 - Client protocol, for SDKs: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- Serving more than one organisation, each on its own instance and subdomain:
+  [docs/MULTI-TENANCY.md](docs/MULTI-TENANCY.md).
 
 ## Run it locally
 
@@ -45,6 +47,7 @@ Open `http://127.0.0.1:7880`. `ANNOUNCED_IP` must be an address the browser can 
 | Path | Role |
 | --- | --- |
 | `apps/signaling` | HTTP API, WebSocket signaling, worker processes |
+| `apps/control` | Multi-tenant control plane: org sign-up, one instance per org |
 | `native/sfu-worker` | UDP, ICE-lite, DTLS, SRTP, forwarding, raw recording |
 | `apps/egress` | Compose one room file with ffmpeg, manifest, upload, delete |
 | `apps/web/public` | The room page and the admin page |
