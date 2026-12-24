@@ -1,5 +1,5 @@
 {
-  "name": "@mirror/client",
+  "name": "@elesh/mirror-client",
   "version": "0.1.0",
   "description": "Browser client SDK for Mirror: join rooms, publish local media, receive server-assigned tracks, screen share, chat, reactions and recording controls.",
   "license": "Apache-2.0",
@@ -16,6 +16,27 @@
   },
   "files": [
     "dist",
-    "README.md"
-  ]
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "mirror",
+    "webrtc",
+    "sfu",
+    "video",
+    "calls",
+    "sdk"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elrapheka-tech/mirror.git",
+    "directory": "packages/client"
+  },
+  "homepage": "https://github.com/elrapheka-tech/mirror/tree/main/packages/client#readme",
+  "bugs": {
+    "url": "https://github.com/elrapheka-tech/mirror/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }
