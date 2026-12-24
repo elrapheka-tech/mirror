@@ -49,11 +49,34 @@ host address with its own block.
 Coolify already runs Traefik, so the control plane does not run a proxy of its own — it labels the
 containers it creates and lets Coolify's Traefik pick them up.
 
-1. **DNS.** Point a wildcard at the host, alongside the control plane's own record:
+1. **DNS: a wildcard A record.** Every org gets a hostname nobody created in advance, so one
+   record has to answer for all of them. In your DNS provider's panel for `example.com`, add:
 
-   ```
-   *.meet.example.com.  A  203.0.113.10
-   app.example.com.     A  203.0.113.10
+   | Type | Name     | Value          | Proxy / TTL    |
+   | ---- | -------- | -------------- | -------------- |
+   | A    | `*.meet` | `203.0.113.10` | DNS only, auto |
+   | A    | `app`    | `203.0.113.10` | DNS only, auto |
+
+   The **Name** is relative to the zone, so `*.meet` in the `example.com` zone is
+   `*.meet.example.com` — covering `acme.meet.example.com`, `beta.meet.example.com` and every
+   other slug. Some panels want the full name instead; if yours shows existing records as
+   `www.example.com` rather than `www`, enter `*.meet.example.com`. The value is the VPS's public
+   IPv4 address, the same one you put in `CONTROL_ANNOUNCED_IP`.
+
+   **On Cloudflare, set both records to "DNS only" (grey cloud), not proxied (orange).** Proxying
+   breaks this setup three ways: it hides the origin IP that media UDP must reach, Cloudflare
+   does not proxy wildcards without a paid add-on, and it intercepts the HTTP-01 challenge
+   Traefik uses to get each certificate.
+
+   A wildcard does not cover the bare `meet.example.com`, nor a second level like
+   `a.b.meet.example.com` — neither of which is needed here, since slugs are a single label.
+
+   Check it resolves before going further. Any name under the wildcard should answer, including
+   one you have never used:
+
+   ```sh
+   dig +short anything-at-all.meet.example.com   # expect 203.0.113.10
+   dig +short app.example.com
    ```
 
    Traefik then issues a certificate per hostname on first request (HTTP-01), so no wildcard
@@ -95,8 +118,11 @@ containers it creates and lets Coolify's Traefik pick them up.
 6. **Configure and start the control plane.** It needs the Docker socket, so run it on the host
    rather than in a container unless you mount the socket in deliberately.
 
+   The `CONTROL_*` section at the end of `.env.example` is all of it; `pnpm control` reads the
+   same `.env` as the server does and ignores everything else in it.
+
    ```sh
-   cp .env.control.example .env.control   # then fill it in
+   cp .env.example .env    # if you have not already; fill in the CONTROL_* section
    pnpm control
    ```
 
