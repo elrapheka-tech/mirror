@@ -39,6 +39,11 @@ services:
       CONTROL_PORT: 7890
       # The network it attaches the instances it creates to. Must match the one below.
       CONTROL_PROXY_NETWORK: ${CONTROL_PROXY_NETWORK:-coolify}
+      # Coolify's own mechanism for giving a compose service a domain: the service name and the
+      # container port, with the path as the value. Declaring it is what makes the service
+      # appear under Domains and what makes Coolify generate proxy labels for it. Everywhere
+      # else this is one more environment variable the control plane does not read.
+      SERVICE_FQDN_CONTROL_7890: /
     volumes:
       # Creating an instance means creating a container, so it drives the host's daemon. This is
       # root-equivalent on the host: the control plane is the one component that has to have it.

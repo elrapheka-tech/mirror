@@ -182,11 +182,23 @@ containers it creates and lets Coolify's Traefik pick them up.
    `control` service and no router for your hostname, however correct this file is. Create a
    **second** resource, of type Docker Compose, and set:
 
-   | Field                      | Value                                               |
-   | -------------------------- | --------------------------------------------------- |
-   | Docker Compose Location    | `/docker-compose.control.yaml`                      |
-   | Domain (service `control`) | `https://app.example.com:7890`                      |
-   | Environment                | the `CONTROL_*` variables, minus `CONTROL_APP_HOST` |
+   | Field                   | Value                                               |
+   | ----------------------- | --------------------------------------------------- |
+   | Docker Compose Location | `/docker-compose.control.yaml`                      |
+   | Environment             | the `CONTROL_*` variables, minus `CONTROL_APP_HOST` |
+
+   Then **Domains → Add domain**, with the receiving service set to `control` and the internal
+   port to `7890`:
+
+   ```
+   https://app.example.com:7890
+   ```
+
+   A domain has to name the service that receives it; a hostname set anywhere else on the
+   resource does not reach `control`. The port is the container's, and `:7890` is required
+   because it is not 80 — the public request still arrives on 443. The compose file declares
+   `SERVICE_FQDN_CONTROL_7890`, which is what puts the service in that dropdown and what makes
+   Coolify generate proxy labels for it; elsewhere it is an unread environment variable.
 
    `build.dockerfile` inside the file is what then selects `Dockerfile.control`.
 
@@ -204,6 +216,12 @@ containers it creates and lets Coolify's Traefik pick them up.
 
    Put the `CONTROL_*` variables in Coolify's environment tab, not in `.env`: the build container
    carries the repository at a commit, not your working tree, and `.env` is not in the repository.
+
+   Leave **Advanced → Docker compose → Compose deployment** on its normal setting. Its other
+   option, _Raw (deploy file as-is)_, hands the whole job back: by Coolify's own documentation
+   you then "must provide the proxy labels, networking, and other behavior that the normal
+   deployment path generates" — and since it still does not interpolate `labels:`, the hostname
+   would have to be committed literally. The override file is the better home for that.
 
    **On the Docker socket.** `docker-compose.control.yaml` mounts `/var/run/docker.sock`, because
    creating an instance means creating a container. That is root-equivalent on the host. It is
