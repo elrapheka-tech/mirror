@@ -177,16 +177,26 @@ containers it creates and lets Coolify's Traefik pick them up.
    `control` service and no router for your hostname, however correct this file is. Create a
    **second** resource, of type Docker Compose, and set:
 
-   | Field                      | Value                          |
-   | -------------------------- | ------------------------------ |
-   | Docker Compose Location    | `/docker-compose.control.yaml` |
-   | Domain (service `control`) | `https://app.example.com`      |
+   | Field                      | Value                                                    |
+   | -------------------------- | -------------------------------------------------------- |
+   | Docker Compose Location    | `/docker-compose.control.yaml`                           |
+   | Domain (service `control`) | leave empty — the labels in the file route it            |
+   | Environment                | the `CONTROL_*` variables, `CONTROL_APP_HOST` among them |
 
-   `build.dockerfile` inside the file is what then selects `Dockerfile.control`. Coolify
-   generates Traefik labels from the domain you set in its UI, so if you let it own the routing,
-   delete the `traefik.*` labels here and leave `CONTROL_APP_HOST` unset — two routers claiming
-   one hostname is worse than none. Set the `CONTROL_*` variables in Coolify's environment tab,
-   not in `.env`, since the build container does not carry your working tree's `.env`.
+   `build.dockerfile` inside the file is what then selects `Dockerfile.control`.
+
+   Leave the domain field empty and set `CONTROL_APP_HOST` instead. Coolify reads the compose
+   file out of the repository at the deployed commit, so the `traefik.*` labels below ship
+   whatever the UI says; giving the service a domain as well puts a second router on the same
+   hostname, and which of the two Traefik honours is not worth finding out. Port 7890 needs no
+   publishing either way — Traefik dials the container on the proxy network, so it never becomes
+   a host port.
+
+   Put the `CONTROL_*` variables in Coolify's environment tab, not in `.env`: the build container
+   carries the repository at a commit, not your working tree, and `.env` is not in the repository.
+
+   If Coolify's compose parser rejects the `${CONTROL_APP_HOST:?...}` guard on the router rule,
+   it is the `:?` form it does not implement; commit the hostname in place of the variable.
 
    **On the Docker socket.** `docker-compose.control.yaml` mounts `/var/run/docker.sock`, because
    creating an instance means creating a container. That is root-equivalent on the host. It is
