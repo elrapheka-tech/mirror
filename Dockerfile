@@ -32,7 +32,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=deps /app ./
-COPY apps apps
+# Named one by one rather than `COPY apps apps`: the control plane creates containers and must
+# never be inside one it created, and that guarantee belongs here, in the image it applies to,
+# rather than in a .dockerignore that a second build context could quietly drop.
+COPY apps/signaling apps/signaling
+COPY apps/egress apps/egress
+COPY apps/web apps/web
 COPY packages packages
 COPY --from=native /src/build/native/sfu-worker build/native/sfu-worker
 RUN mkdir -p data recordings && chown -R node:node data recordings

@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# The control plane, deployed the same way it deploys the instances it creates: a container on
+# Traefik's network carrying Traefik's labels. A host process listening on 7890 is invisible to
+# Coolify's Traefik, which routes only to labelled containers on the network below.
+#
+#   docker build -t mirror:latest .                            # the image instances run
+#   docker build -f Dockerfile.control -t mirror-control:latest .
+#   docker compose -f docker-compose.control.yaml up -d
+#
+# Values come from .env; see the CONTROL_* section of .env.example for every variable.
+
+# Its own project, so it never shares state with docker-compose.yaml, which would otherwise
+# default to the same name (the directory's) and treat these as services of one deployment.
+name: mirror-control
+
+services:
+  control:
+    image: mirror-control:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.control
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Fixed inside the container; Traefik reaches it on the network, not on a published port.
+      CONTROL_HOST: 0.0.0.0
+      CONTROL_PORT: 7890
+      # The network it attaches the instances it creates to. Must match the one below.
+      CONTROL_PROXY_NETWORK: ${CONTROL_PROXY_NETWORK:-coolify}
+    volumes:
+      # Creating an instance means creating a container, so it drives the host's daemon. This is
+      # root-equivalent on the host: the control plane is the one component that has to have it.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The org registry, the session-signing key and the usage record.
+      - mirror-control-data:/app/data
+    networks:
+      - proxy
+    labels:
+      traefik.enable: 'true'
+      # With one network it is unambiguous, but Traefik wants telling once a second is attached.
+      traefik.docker.network: ${CONTROL_PROXY_NETWORK:-coolify}
+      traefik.http.routers.mirror-control.rule: Host(`${CONTROL_APP_HOST:?set CONTROL_APP_HOST to the hostname in CONTROL_PUBLIC_URL, e.g. app.example.com}`)
+      traefik.http.routers.mirror-control.entrypoints: ${CONTROL_TRAEFIK_ENTRYPOINT:-https}
+      traefik.http.routers.mirror-control.tls: 'true'
+      # Delete this line if something in front of Traefik already terminates TLS.
+      traefik.http.routers.mirror-control.tls.certresolver: ${CONTROL_TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.routers.mirror-control.service: mirror-control
+      traefik.http.services.mirror-control.loadbalancer.server.port: '7890'
+
+networks:
+  # Created by Coolify, not by this file, so instances and the control plane share one network.
+  proxy:
+    name: ${CONTROL_PROXY_NETWORK:-coolify}
+    external: true
+
+volumes:
+  mirror-control-data:

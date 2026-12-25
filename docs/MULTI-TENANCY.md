@@ -23,11 +23,11 @@ which is also how an instance is moved to a newer image.
 ## How a request reaches an org
 
 ```
-                      ┌─────────────────────────────────────────┐
- app.example.com ───► │ control plane (apps/control)            │
-                      │  sign-up, dashboard, operator API       │
-                      └──────────────────┬──────────────────────┘
-                                         │ docker CLI
+                               ┌─────────────────────────────────────────┐
+ app.example.com ─► Traefik ─► │ control plane (apps/control) :7890      │
+                               │  sign-up, dashboard, operator API       │
+                               └──────────────────┬──────────────────────┘
+                                         │ docker CLI, over the mounted socket
                                          ▼
  *.meet.example.com ─► Traefik ─► ┌──────────────┐  ┌──────────────┐
       (HTTP + WS)                 │ mirror-org-  │  │ mirror-org-  │
@@ -40,7 +40,10 @@ which is also how an instance is moved to a newer image.
 ```
 
 HTTP and WebSocket traffic goes through Traefik, which finds an instance by the labels the
-control plane puts on it. **Media does not.** It is UDP straight from the browser to the worker,
+control plane puts on it. The control plane reaches you the same way, through a container of its
+own carrying the same kind of labels — Traefik routes to labelled containers on its network and
+to nothing else, so a control plane running as a bare host process on `:7890` would be
+unreachable no matter how the DNS pointed. **Media does not go through Traefik.** It is UDP straight from the browser to the worker,
 so each instance publishes its own run of ports on the host and every instance announces the same
 host address with its own block.
 
@@ -115,19 +118,89 @@ containers it creates and lets Coolify's Traefik pick them up.
      --allowed-peer-ip=203.0.113.10
    ```
 
-6. **Configure and start the control plane.** It needs the Docker socket, so run it on the host
-   rather than in a container unless you mount the socket in deliberately.
-
-   The `CONTROL_*` section at the end of `.env.example` is all of it; `pnpm control` reads the
-   same `.env` as the server does and ignores everything else in it.
+6. **Configure the control plane.** The `CONTROL_*` section at the end of `.env.example` is all
+   of it, and it reads the same `.env` as the server does, ignoring everything else in it.
 
    ```sh
    cp .env.example .env    # if you have not already; fill in the CONTROL_* section
-   pnpm control
+   ```
+
+   Set `CONTROL_APP_HOST` as well as `CONTROL_PUBLIC_URL`. They are the same hostname twice —
+   compose builds the Traefik router rule from it and cannot strip a scheme itself.
+
+7. **Build and start the control plane**, as a labelled container on the same network as the
+   instances it creates:
+
+   ```sh
+   docker build -f Dockerfile.control -t mirror-control:latest .
+   docker compose -f docker-compose.control.yaml up -d
    ```
 
    It prints every misconfiguration it can detect at start — a missing image, an unreachable
-   daemon, a proxy network that does not exist — and `GET /admin/preflight` repeats them.
+   daemon, a proxy network that does not exist — and `GET /admin/preflight` repeats them:
+
+   ```sh
+   docker compose -f docker-compose.control.yaml logs -f control
+   ```
+
+   **Why a container rather than `pnpm control`.** Coolify's Traefik routes to containers
+   carrying `traefik.*` labels on its network, and to nothing else. A host process listening on
+   `:7890` is invisible to it: the DNS resolves, Traefik answers, and every request gets
+   `503 no available server` from its catch-all because no router claims the hostname. The
+   control plane is deployed exactly the way it deploys its instances, for the same reason.
+
+   `pnpm control` still runs it directly, which is the right thing for local work and for a host
+   with no Traefik in front of it. Put something in front of `:7890` yourself if you go that way.
+
+   The container keeps its state in a named volume rather than the repo's `data/`, so if you
+   already provisioned orgs with `pnpm control`, copy the registry across before starting it —
+   otherwise it comes up with an empty one and the containers it already made are orphaned:
+
+   ```sh
+   docker run --rm -v mirror-control_mirror-control-data:/v -v "$PWD/data:/src:ro" \
+     alpine sh -c 'cp /src/orgs.json /src/control.key /src/usage.json /v/ 2>/dev/null; chmod 600 /v/*'
+   ```
+
+   **On the Docker socket.** `docker-compose.control.yaml` mounts `/var/run/docker.sock`, because
+   creating an instance means creating a container. That is root-equivalent on the host. It is
+   not a new exposure — running `pnpm control` as a member of the `docker` group grants precisely
+   the same access, and provisioning cannot work without it — but it is worth knowing that this
+   one container is as privileged as the daemon, and worth keeping `CONTROL_ADMIN_API_KEY` set.
+
+## When a hostname does not answer
+
+Traefik's two refusals mean different things, and telling them apart finds the fault quickly:
+
+| What you get              | What it means                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `404 page not found`      | No router matched. Nothing claims that hostname on that entrypoint.                                                                                                              |
+| `503 no available server` | A router matched but its service has no healthy backend — **or** the request fell through to a catch-all, which is what Coolify's Traefik answers for any name it does not know. |
+| `CN=TRAEFIK DEFAULT CERT` | No router with a cert resolver claimed the hostname, so none was ever issued.                                                                                                    |
+
+A 503 on its own does not prove a router exists. Ask for a hostname nobody configured:
+
+```sh
+curl -sk -o - -w '\n%{http_code}\n' https://nothing-is-here.meet.example.com/
+```
+
+If that answers `503 no available server` too, the 503 is the catch-all and **nothing in Traefik
+is configured for your hostname either**. If it answers `404`, the 503 was real and the container
+behind it is down or listening on another port.
+
+Then, on the host:
+
+```sh
+docker compose -f docker-compose.control.yaml ps
+docker compose -f docker-compose.control.yaml logs --tail=50 control
+docker network ls | grep -i coolify            # the network in CONTROL_PROXY_NETWORK
+docker inspect -f '{{json .Config.Labels}}' mirror-control-control-1 | tr ',' '\n' | grep traefik
+```
+
+The usual causes, in the order they come up: the container is not on
+`CONTROL_PROXY_NETWORK`; `CONTROL_APP_HOST` is unset or does not match the DNS record; the
+service port label is not `7890`; or Coolify's cert resolver is named something other than
+`letsencrypt` (set `CONTROL_TRAEFIK_CERT_RESOLVER`, and check its name in Coolify's Traefik
+configuration).
 
 ## What a sign-up does
 

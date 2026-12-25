@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# The multi-tenant control plane: org signup, per-org instance provisioning, metering.
+#
+# This is deliberately a separate image from the one it provisions. An instance is a Mirror
+# server and nothing else; this one carries no media worker and no ffmpeg, but does carry the
+# Docker CLI, because creating an instance means creating a container.
+#
+#   docker build -f Dockerfile.control -t mirror-control:latest .
+#
+# It needs the host's Docker socket to do its job, which is root-equivalent on that host. Running
+# `pnpm control` as a member of the `docker` group grants exactly the same thing; see
+# docs/MULTI-TENANCY.md.
+
+ARG NODE_VERSION=22
+ARG DOCKER_CLI_VERSION=28-cli
+
+# The CLI only, not a daemon: a statically linked Go binary, so it runs on the slim image below.
+FROM docker:${DOCKER_CLI_VERSION} AS dockercli
+
+# --- Node dependencies ---
+FROM node:${NODE_VERSION}-bookworm-slim AS deps
+RUN corepack enable
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY scripts/only-pnpm.js scripts/only-pnpm.js
+# The manifests in the control plane's dependency graph. pnpm tolerates the rest being absent
+# and --frozen-lockfile still resolves; packages/client is the published SDK and is not needed.
+COPY apps/control/package.json apps/control/package.json
+COPY apps/signaling/package.json apps/signaling/package.json
+COPY apps/egress/package.json apps/egress/package.json
+COPY packages/protocol/package.json packages/protocol/package.json
+RUN pnpm install --frozen-lockfile --prod
+
+# --- runtime ---
+FROM node:${NODE_VERSION}-bookworm-slim
+WORKDIR /app
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=deps /app ./
+# apps/web is here for its stylesheet, theme script and icon sprite: the dashboard shares the
+# server's design system rather than keeping a copy that drifts (CONTROL_PUBLIC_DIR falls back
+# to WEB_PUBLIC_DIR). apps/signaling is here because the control plane reuses its password
+# hashing to seed an instance's first admin account.
+COPY apps/control apps/control
+COPY apps/signaling apps/signaling
+COPY apps/web/public apps/web/public
+COPY packages/protocol packages/protocol
+RUN mkdir -p data
+# Stays root: the Docker socket is owned by root:docker and the container has to open it. The
+# data directory holds the org registry and session key, so keep it to the owner.
+RUN chmod 700 data
+
+ENV NODE_ENV=production \
+  CONTROL_HOST=0.0.0.0 \
+  CONTROL_PORT=7890
+EXPOSE 7890/tcp
+VOLUME ["/app/data"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.CONTROL_PORT || 7890) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+CMD ["node", "apps/control/src/main.ts"]

@@ -9,6 +9,6 @@ test-results
 *.log
 .DS_Store
 Dockerfile
+Dockerfile.control
 docker-compose.yaml
-# The control plane provisions instances; an instance must never run one.
-apps/control
+docker-compose.control.yaml
