@@ -106,6 +106,16 @@ containers it creates and lets Coolify's Traefik pick them up.
    relay rather than each running their own. Give it a secret and put the same one in
    `CONTROL_TURN_SECRET`; each instance signs its own short-lived credentials with it.
 
+   If you already run Mirror single-tenant from `docker-compose.yaml`, its coturn is this
+   relay — do not start a second one, it cannot bind 3478 either. That coturn takes its secret
+   from the server's data volume, so read the same value into `CONTROL_TURN_SECRET`:
+
+   ```sh
+   docker exec "$(docker ps -qf name=mirror --filter publish=7880)" cat data/turn.secret
+   ```
+
+   Otherwise, start one:
+
    ```sh
    docker run -d --name mirror-turn --restart unless-stopped \
      -p 3478:3478/udp -p 3478:3478/tcp -p 49160-49200:49160-49200/udp \
@@ -160,6 +170,23 @@ containers it creates and lets Coolify's Traefik pick them up.
    docker run --rm -v mirror-control_mirror-control-data:/v -v "$PWD/data:/src:ro" \
      alpine sh -c 'cp /src/orgs.json /src/control.key /src/usage.json /v/ 2>/dev/null; chmod 600 /v/*'
    ```
+
+   **If you deploy it as a Coolify resource** rather than over SSH, Coolify picks the compose
+   file by path and nothing in the repo can tell it which one to read: a resource left on the
+   default `/docker-compose.yaml` rebuilds the single-tenant server and its coturn, with no
+   `control` service and no router for your hostname, however correct this file is. Create a
+   **second** resource, of type Docker Compose, and set:
+
+   | Field                      | Value                          |
+   | -------------------------- | ------------------------------ |
+   | Docker Compose Location    | `/docker-compose.control.yaml` |
+   | Domain (service `control`) | `https://app.example.com`      |
+
+   `build.dockerfile` inside the file is what then selects `Dockerfile.control`. Coolify
+   generates Traefik labels from the domain you set in its UI, so if you let it own the routing,
+   delete the `traefik.*` labels here and leave `CONTROL_APP_HOST` unset — two routers claiming
+   one hostname is worse than none. Set the `CONTROL_*` variables in Coolify's environment tab,
+   not in `.env`, since the build container does not carry your working tree's `.env`.
 
    **On the Docker socket.** `docker-compose.control.yaml` mounts `/var/run/docker.sock`, because
    creating an instance means creating a container. That is root-equivalent on the host. It is
