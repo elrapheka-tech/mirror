@@ -1,11 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # The control plane, deployed the same way it deploys the instances it creates: a container on
-# Traefik's network carrying Traefik's labels. A host process listening on 7890 is invisible to
-# Coolify's Traefik, which routes only to labelled containers on the network below.
+# Traefik's network. A host process listening on 7890 is invisible to Coolify's Traefik, which
+# routes only to containers on the network below.
+#
+# This file carries no traefik.* labels, because who writes them depends on how you deploy:
+#
+#   Coolify     Set the service's domain to https://app.example.com:7890 and let Coolify
+#               generate them. It does not interpolate ${VARIABLES} inside a compose file's
+#               labels, so labels written here would reach Traefik as literal text.
+#
+#   Plain       Add them from the override beside this file, which compose does interpolate:
+#               docker compose -f docker-compose.control.yaml \
+#                 -f docker-compose.control.traefik.yaml up -d
 #
 #   docker build -t mirror:latest .                            # the image instances run
 #   docker build -f Dockerfile.control -t mirror-control:latest .
-#   docker compose -f docker-compose.control.yaml up -d
 #
 # Values come from .env; see the CONTROL_* section of .env.example for every variable.
 
@@ -38,17 +47,6 @@ services:
       - mirror-control-data:/app/data
     networks:
       - proxy
-    labels:
-      traefik.enable: 'true'
-      # With one network it is unambiguous, but Traefik wants telling once a second is attached.
-      traefik.docker.network: ${CONTROL_PROXY_NETWORK:-coolify}
-      traefik.http.routers.mirror-control.rule: Host(`${CONTROL_APP_HOST:?set CONTROL_APP_HOST to the hostname in CONTROL_PUBLIC_URL, e.g. app.example.com}`)
-      traefik.http.routers.mirror-control.entrypoints: ${CONTROL_TRAEFIK_ENTRYPOINT:-https}
-      traefik.http.routers.mirror-control.tls: 'true'
-      # Delete this line if something in front of Traefik already terminates TLS.
-      traefik.http.routers.mirror-control.tls.certresolver: ${CONTROL_TRAEFIK_CERT_RESOLVER:-letsencrypt}
-      traefik.http.routers.mirror-control.service: mirror-control
-      traefik.http.services.mirror-control.loadbalancer.server.port: '7890'
 
 networks:
   # Created by Coolify, not by this file, so instances and the control plane share one network.

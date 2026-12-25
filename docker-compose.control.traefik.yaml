@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Traefik labels for the control plane, as an override rather than part of the compose file, so
+# that whoever is writing the labels writes all of them.
+#
+#   docker compose -f docker-compose.control.yaml \
+#     -f docker-compose.control.traefik.yaml up -d
+#
+# Use this where plain `docker compose` runs the deployment: it interpolates ${VARIABLES} in
+# labels, so the values below reach Traefik as values. Do NOT use it under Coolify, which does
+# not — the labels would arrive as the literal text `${CONTROL_APP_HOST:?...}`, Traefik would
+# have no hostname it recognises, and every request would fall through to its catch-all as
+# "503 no available server" while the container sat there healthy. Set the service's domain in
+# Coolify's UI instead and let it generate its own.
+#
+# These are the same labels the control plane puts on the instances it creates; see labelsFor()
+# in apps/control/src/provision.ts.
+
+services:
+  control:
+    labels:
+      traefik.enable: 'true'
+      # With one network it is unambiguous, but Traefik wants telling once a second is attached.
+      traefik.docker.network: ${CONTROL_PROXY_NETWORK:-coolify}
+      traefik.http.routers.mirror-control.rule: Host(`${CONTROL_APP_HOST:?set CONTROL_APP_HOST to the hostname in CONTROL_PUBLIC_URL, e.g. app.example.com}`)
+      traefik.http.routers.mirror-control.entrypoints: ${CONTROL_TRAEFIK_ENTRYPOINT:-https}
+      traefik.http.routers.mirror-control.tls: 'true'
+      # Delete this line if something in front of Traefik already terminates TLS.
+      traefik.http.routers.mirror-control.tls.certresolver: ${CONTROL_TRAEFIK_CERT_RESOLVER:-letsencrypt}
+      traefik.http.routers.mirror-control.service: mirror-control
+      traefik.http.services.mirror-control.loadbalancer.server.port: '7890'

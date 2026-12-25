@@ -143,8 +143,13 @@ containers it creates and lets Coolify's Traefik pick them up.
 
    ```sh
    docker build -f Dockerfile.control -t mirror-control:latest .
-   docker compose -f docker-compose.control.yaml up -d
+   docker compose -f docker-compose.control.yaml \
+     -f docker-compose.control.traefik.yaml up -d
    ```
+
+   The second file holds the Traefik labels. They are an override rather than part of the
+   compose file because whoever writes them has to write all of them — under Coolify that is
+   Coolify, and the override is left off; see below.
 
    It prints every misconfiguration it can detect at start — a missing image, an unreachable
    daemon, a proxy network that does not exist — and `GET /admin/preflight` repeats them:
@@ -153,8 +158,8 @@ containers it creates and lets Coolify's Traefik pick them up.
    docker compose -f docker-compose.control.yaml logs -f control
    ```
 
-   **Why a container rather than `pnpm control`.** Coolify's Traefik routes to containers
-   carrying `traefik.*` labels on its network, and to nothing else. A host process listening on
+   **Why a container rather than `pnpm control`.** Coolify's Traefik routes to labelled
+   containers on its network, and to nothing else. A host process listening on
    `:7890` is invisible to it: the DNS resolves, Traefik answers, and every request gets
    `503 no available server` from its catch-all because no router claims the hostname. The
    control plane is deployed exactly the way it deploys its instances, for the same reason.
@@ -177,26 +182,28 @@ containers it creates and lets Coolify's Traefik pick them up.
    `control` service and no router for your hostname, however correct this file is. Create a
    **second** resource, of type Docker Compose, and set:
 
-   | Field                      | Value                                                    |
-   | -------------------------- | -------------------------------------------------------- |
-   | Docker Compose Location    | `/docker-compose.control.yaml`                           |
-   | Domain (service `control`) | leave empty — the labels in the file route it            |
-   | Environment                | the `CONTROL_*` variables, `CONTROL_APP_HOST` among them |
+   | Field                      | Value                                               |
+   | -------------------------- | --------------------------------------------------- |
+   | Docker Compose Location    | `/docker-compose.control.yaml`                      |
+   | Domain (service `control`) | `https://app.example.com:7890`                      |
+   | Environment                | the `CONTROL_*` variables, minus `CONTROL_APP_HOST` |
 
    `build.dockerfile` inside the file is what then selects `Dockerfile.control`.
 
-   Leave the domain field empty and set `CONTROL_APP_HOST` instead. Coolify reads the compose
-   file out of the repository at the deployed commit, so the `traefik.*` labels below ship
-   whatever the UI says; giving the service a domain as well puts a second router on the same
-   hostname, and which of the two Traefik honours is not worth finding out. Port 7890 needs no
-   publishing either way — Traefik dials the container on the proxy network, so it never becomes
-   a host port.
+   **Let Coolify write the Traefik labels, and do not add the override.** Coolify interpolates
+   `${VARIABLES}` in a compose file's `environment:` but not in its `labels:`, which it passes
+   through as text. A label written in the file therefore reaches Traefik as the literal
+   ``Host(`${CONTROL_APP_HOST:?...}`)`` — not a hostname it can match — so every request falls
+   through to the catch-all as `503 no available server`, and a certresolver named
+   `${CONTROL_TRAEFIK_CERT_RESOLVER:-letsencrypt}` issues nothing, leaving the default
+   certificate. The container meanwhile sits there healthy, which is what makes it confusing.
+   The domain field is what Coolify generates working labels from.
+
+   The `:7890` in the domain is the container's port, not a published one: Traefik dials it on
+   the proxy network, so nothing needs publishing on the host under either path.
 
    Put the `CONTROL_*` variables in Coolify's environment tab, not in `.env`: the build container
    carries the repository at a commit, not your working tree, and `.env` is not in the repository.
-
-   If Coolify's compose parser rejects the `${CONTROL_APP_HOST:?...}` guard on the router rule,
-   it is the `:?` form it does not implement; commit the hostname in place of the variable.
 
    **On the Docker socket.** `docker-compose.control.yaml` mounts `/var/run/docker.sock`, because
    creating an instance means creating a container. That is root-equivalent on the host. It is
