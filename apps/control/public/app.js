@@ -8,12 +8,18 @@ const views = ['signup', 'signin', 'verify', 'dashboard'];
 
 function show(name) {
   for (const v of views) document.getElementById(`view-${v}`).hidden = v !== name;
+  document.getElementById('signout').hidden = name !== 'dashboard';
+}
+
+function setMessage(el, message, kind) {
+  const node = typeof el === 'string' ? document.getElementById(el) : el;
+  node.textContent = message ?? '';
+  node.hidden = !message;
+  if (kind) node.className = kind;
 }
 
 function setError(id, message) {
-  const el = document.getElementById(id);
-  el.textContent = message ?? '';
-  el.hidden = !message;
+  setMessage(id, message);
 }
 
 async function api(path, options = {}) {
@@ -27,6 +33,35 @@ async function api(path, options = {}) {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
   return body;
+}
+
+/** Puts a button into a pending state and back, so a slow call never looks like nothing happened. */
+async function pending(button, run) {
+  const label = button.querySelector('span');
+  const before = label ? label.textContent : button.textContent;
+  button.disabled = true;
+  if (label) label.textContent = 'Working…';
+  else button.textContent = 'Working…';
+  try {
+    return await run();
+  } finally {
+    button.disabled = false;
+    if (label) label.textContent = before;
+    else button.textContent = before;
+  }
+}
+
+async function copy(button, text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const icon = button.querySelector('use');
+    if (icon) {
+      icon.setAttribute('href', '/icons.svg#check');
+      setTimeout(() => icon.setAttribute('href', '/icons.svg#copy'), 1200);
+    }
+  } catch {
+    /* clipboard blocked: the value is on screen and selectable anyway */
+  }
 }
 
 // ---------- sign up ----------
@@ -77,17 +112,16 @@ function checkSlug() {
 signupForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   setError('signup-error', '');
-  const button = signupForm.querySelector('button');
-  button.disabled = true;
-  const data = Object.fromEntries(new FormData(signupForm));
+  const button = signupForm.querySelector('button[type=submit]');
   try {
-    const body = await api('/api/signup', { method: 'POST', body: JSON.stringify(data) });
-    document.getElementById('verify-email').textContent = body.email;
-    show('verify');
+    await pending(button, async () => {
+      const data = Object.fromEntries(new FormData(signupForm));
+      const body = await api('/api/signup', { method: 'POST', body: JSON.stringify(data) });
+      document.getElementById('verify-email').textContent = body.email;
+      show('verify');
+    });
   } catch (err) {
     setError('signup-error', err.message);
-  } finally {
-    button.disabled = false;
   }
 });
 
@@ -97,24 +131,25 @@ const signinForm = document.getElementById('signin-form');
 signinForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   setError('signin-error', '');
-  const button = signinForm.querySelector('button');
-  button.disabled = true;
+  const button = signinForm.querySelector('button[type=submit]');
   try {
-    await api('/api/signin', {
-      method: 'POST',
-      body: JSON.stringify(Object.fromEntries(new FormData(signinForm))),
+    await pending(button, async () => {
+      await api('/api/signin', {
+        method: 'POST',
+        body: JSON.stringify(Object.fromEntries(new FormData(signinForm))),
+      });
+      await loadDashboard();
     });
-    await loadDashboard();
   } catch (err) {
     setError('signin-error', err.message);
-  } finally {
-    button.disabled = false;
   }
 });
 
-document.getElementById('resend').addEventListener('click', async () => {
+document.getElementById('resend').addEventListener('click', async (e) => {
   const email = document.getElementById('verify-email').textContent;
-  await api('/api/resend', { method: 'POST', body: JSON.stringify({ email }) }).catch(() => {});
+  await pending(e.currentTarget, () =>
+    api('/api/resend', { method: 'POST', body: JSON.stringify({ email }) }).catch(() => {}),
+  );
   document.getElementById('resend-ok').hidden = false;
 });
 
@@ -123,25 +158,40 @@ passwordForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   setError('password-error', '');
   document.getElementById('password-ok').hidden = true;
-  const button = passwordForm.querySelector('button');
-  button.disabled = true;
+  const button = passwordForm.querySelector('button[type=submit]');
   try {
-    await api('/api/password', {
-      method: 'POST',
-      body: JSON.stringify(Object.fromEntries(new FormData(passwordForm))),
+    await pending(button, async () => {
+      await api('/api/password', {
+        method: 'POST',
+        body: JSON.stringify(Object.fromEntries(new FormData(passwordForm))),
+      });
+      passwordForm.reset();
+      document.getElementById('password-ok').hidden = false;
     });
-    passwordForm.reset();
-    document.getElementById('password-ok').hidden = false;
   } catch (err) {
     setError('password-error', err.message);
-  } finally {
-    button.disabled = false;
   }
 });
 
 document.getElementById('signout').addEventListener('click', async () => {
   await api('/api/signout', { method: 'POST' }).catch(() => {});
   location.href = '/';
+});
+
+document.getElementById('add-org').addEventListener('click', async (e) => {
+  const name = prompt('What is this server called?');
+  if (!name) return;
+  const slug = prompt('And its address? Lowercase letters, digits and dashes.');
+  if (!slug) return;
+  setError('dash-error', '');
+  try {
+    await pending(e.currentTarget, () =>
+      api('/api/orgs', { method: 'POST', body: JSON.stringify({ orgName: name, slug }) }),
+    );
+    await loadDashboard();
+  } catch (err) {
+    setError('dash-error', err.message);
+  }
 });
 
 for (const link of document.querySelectorAll('[data-go]')) {
@@ -160,6 +210,9 @@ const NOTE = {
   deleting: 'Being removed.',
 };
 
+const num = (n) => Math.round(n).toLocaleString('en-GB');
+const gb = (n) => `${n.toFixed(1)} GB`;
+
 function snippetFor(url) {
   return `import { mintToken } from '@elesh/mirror-client/server';
 
@@ -172,81 +225,95 @@ const token = await mintToken({
 });`;
 }
 
-/** One labelled bar per limit. A limit of 0 is no limit, so it is shown as a plain figure. */
-function renderQuota(label, quota, format) {
+/** One labelled meter per limit. A limit of 0 is no limit, so it shows a plain figure. */
+function renderMeter(label, quota, format) {
   const row = document.createElement('div');
-  row.className = 'bar-row';
-  const share = Math.min(1, quota.share);
-  const state = quota.over ? 'over' : share >= 0.8 ? 'near' : '';
-  row.innerHTML =
-    `<span class="bar-label">${label}</span>` +
-    (quota.limit > 0
-      ? `<span class="bar"><span class="bar-fill ${state}" style="width:${(share * 100).toFixed(1)}%"></span></span>` +
-        `<span class="bar-figure">${format(quota.used)} / ${format(quota.limit)}</span>`
-      : `<span class="bar-figure wide">${format(quota.used)} <small>(no limit)</small></span>`);
+  row.className = 'cp-meter';
+
+  const name = document.createElement('span');
+  name.className = 'cp-meter-label';
+  name.textContent = label;
+  row.append(name);
+
+  if (quota.limit > 0) {
+    const share = Math.min(1, quota.share);
+    const track = document.createElement('span');
+    track.className = 'cp-meter-track';
+    const fill = document.createElement('span');
+    fill.className = `cp-meter-fill${quota.over ? ' over' : share >= 0.8 ? ' near' : ''}`;
+    fill.style.width = `${(share * 100).toFixed(1)}%`;
+    track.append(fill);
+    row.append(track);
+
+    const figure = document.createElement('span');
+    figure.className = 'cp-meter-figure';
+    figure.textContent = `${format(quota.used)} / ${format(quota.limit)}`;
+    row.append(figure);
+  } else {
+    const figure = document.createElement('span');
+    figure.className = 'cp-meter-figure wide';
+    figure.textContent = `${format(quota.used)} (no limit)`;
+    row.append(figure);
+  }
   return row;
 }
 
-const num = (n) => Math.round(n).toLocaleString('en-GB');
-const gb = (n) => `${n.toFixed(1)} GB`;
+const METERED = ['active', 'suspended', 'failed'];
 
 function renderOrg(org) {
   const node = document.getElementById('tpl-org').content.cloneNode(true);
-  const root = node.querySelector('.org');
+  const root = node.querySelector('.cp-org');
   root.dataset.id = org.id;
-  node.querySelector('.org-name').textContent = org.name;
+  root.dataset.slug = org.slug;
+  node.querySelector('.cp-org-name').textContent = org.name;
 
-  const status = node.querySelector('.status');
+  const status = node.querySelector('.cp-status');
   status.textContent = org.status;
   status.classList.add(org.status);
-  if (org.status === 'provisioning') status.classList.add('spin');
 
-  const urlEl = node.querySelector('.org-url');
   if (org.url) {
-    const a = document.createElement('a');
-    a.href = org.url;
-    a.textContent = org.url;
-    urlEl.append(a);
+    const link = node.querySelector('.cp-org-url');
+    link.href = org.url;
+    link.textContent = org.url.replace(/^https:\/\//, '');
+    link.hidden = false;
   } else {
-    urlEl.textContent = `${org.slug}.${baseDomain}`;
+    const host = node.querySelector('.cp-org-host');
+    host.textContent = `${org.slug}.${baseDomain}`;
+    host.hidden = false;
   }
 
-  node.querySelector('.org-note').textContent =
+  node.querySelector('.cp-org-note').textContent =
     org.status === 'failed' ? org.lastError || 'The build failed.' : (NOTE[org.status] ?? '');
 
-  const actions = {
+  for (const [name, visible] of Object.entries({
     retry: org.status === 'failed' || org.status === 'pending',
     suspend: org.status === 'active',
     resume: org.status === 'suspended',
     rotate: org.status === 'active',
     delete: org.status !== 'deleting' && org.status !== 'provisioning',
-  };
-  for (const [name, visible] of Object.entries(actions)) {
+  })) {
     node.querySelector(`.act-${name}`).hidden = !visible;
   }
 
-  const open = node.querySelector('.k-open');
   if (org.url) {
+    const open = node.querySelector('.k-open');
     open.href = org.url;
     open.hidden = false;
   }
 
   if (org.status === 'active') {
-    node.querySelector('.keys').hidden = false;
-    node.querySelector('.k-url').textContent = org.url;
-    const snippet = node.querySelector('.snippet');
-    snippet.textContent = snippetFor(org.url);
-    snippet.hidden = false;
+    node.querySelector('.cp-org-keys').hidden = false;
+    node.querySelector('.k-url').value = org.url;
+    node.querySelector('.cp-snippet code').textContent = snippetFor(org.url);
+    node.querySelector('.cp-snippet-details').hidden = false;
   }
 
   // Worth showing whenever an instance exists, including while stopped for passing a limit.
-  const METERED = ['active', 'suspended', 'failed'];
   if (org.quotas && METERED.includes(org.status)) {
-    const usage = node.querySelector('.usage');
-    const bars = node.querySelector('.bars');
-    bars.append(renderQuota('Participant minutes', org.quotas.participantMinutes, num));
-    bars.append(renderQuota('Recording storage', org.quotas.storageGb, gb));
-    const note = node.querySelector('.usage-note');
+    const meters = node.querySelector('.cp-meters');
+    meters.append(renderMeter('Participant minutes', org.quotas.participantMinutes, num));
+    meters.append(renderMeter('Recording storage', org.quotas.storageGb, gb));
+    const note = node.querySelector('.cp-usage-note');
     if (org.suspendedReason === 'quota') {
       note.textContent =
         'Stopped for the rest of the month. Deleting recordings frees storage straight away; then press Resume.';
@@ -255,57 +322,62 @@ function renderOrg(org) {
     } else if (org.usage) {
       note.textContent = `Peak ${org.usage.peakParticipants} at once, ${num(org.usage.recordingMinutes)} recording minutes.`;
     }
-    usage.hidden = false;
+    node.querySelector('.cp-org-usage').hidden = false;
   }
 
   if (org.status === 'active' || org.status === 'suspended') {
-    const origins = node.querySelector('.origins');
-    node.querySelector('.origins-input').value = (org.corsOrigins ?? []).join('\n');
-    origins.hidden = false;
+    node.querySelector('.cp-origins-input').value = (org.corsOrigins ?? []).join('\n');
+    node.querySelector('.cp-origins').hidden = false;
   }
   return node;
 }
 
-async function act(root, run) {
-  const buttons = root.querySelectorAll('button, a');
-  for (const b of buttons) b.disabled = true;
+async function act(button, run) {
   setError('dash-error', '');
   try {
-    await run();
+    await pending(button, run);
     await loadDashboard();
   } catch (err) {
     setError('dash-error', err.message);
-    for (const b of buttons) b.disabled = false;
   }
 }
 
 document.getElementById('orgs').addEventListener('click', async (e) => {
   const button = e.target.closest('button');
   if (!button) return;
-  const root = button.closest('.org');
-  const id = root.dataset.id;
+  const root = button.closest('.cp-org');
+  const { id, slug } = root.dataset;
+
+  if (button.classList.contains('copy-url')) {
+    return copy(button, root.querySelector('.k-url').value);
+  }
+  if (button.classList.contains('copy-key')) {
+    return copy(button, root.querySelector('.k-api').value);
+  }
 
   if (button.classList.contains('k-reveal')) {
-    const code = root.querySelector('.k-api');
-    if (!code.classList.contains('secret')) return;
-    const body = await api(`/api/orgs/${id}`).catch((err) => {
+    const field = root.querySelector('.k-api');
+    try {
+      const body = await pending(button, () => api(`/api/orgs/${id}`));
+      if (!body.instance) return;
+      field.type = 'text';
+      field.value = body.instance.apiKey;
+      button.hidden = true;
+      root.querySelector('.copy-key').hidden = false;
+    } catch (err) {
       setError('dash-error', err.message);
-      return null;
-    });
-    if (!body?.instance) return;
-    code.textContent = body.instance.apiKey;
-    code.classList.remove('secret');
-    button.hidden = true;
+    }
     return;
   }
+
   if (button.classList.contains('act-origins')) {
-    const box = root.querySelector('.origins-input');
-    const errorEl = root.querySelector('.origins-error');
-    const okEl = root.querySelector('.origins-ok');
+    const errorEl = root.querySelector('.cp-origins-error');
+    const okEl = root.querySelector('.cp-origins-ok');
     errorEl.hidden = true;
     okEl.hidden = true;
-    const origins = box.value
-      .split('\n')
+    const origins = root
+      .querySelector('.cp-origins-input')
+      .value.split('\n')
       .map((o) => o.trim())
       .filter(Boolean);
     if (
@@ -314,43 +386,39 @@ document.getElementById('orgs').addEventListener('click', async (e) => {
     ) {
       return;
     }
-    button.disabled = true;
     try {
-      const body = await api(`/api/orgs/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ corsOrigins: origins }),
-      });
+      const body = await pending(button, () =>
+        api(`/api/orgs/${id}`, { method: 'PATCH', body: JSON.stringify({ corsOrigins: origins }) }),
+      );
       okEl.textContent = body.restarted ? 'Saved; the server restarted.' : 'Saved.';
       okEl.hidden = false;
       await loadDashboard();
     } catch (err) {
       errorEl.textContent = err.message;
       errorEl.hidden = false;
-    } finally {
-      button.disabled = false;
     }
     return;
   }
+
   if (button.classList.contains('act-retry')) {
-    return act(root, () => api(`/api/orgs/${id}/provision`, { method: 'POST' }));
+    return act(button, () => api(`/api/orgs/${id}/provision`, { method: 'POST' }));
   }
   if (button.classList.contains('act-suspend')) {
-    return act(root, () => api(`/api/orgs/${id}/suspend`, { method: 'POST' }));
+    return act(button, () => api(`/api/orgs/${id}/suspend`, { method: 'POST' }));
   }
   if (button.classList.contains('act-resume')) {
-    return act(root, () => api(`/api/orgs/${id}/resume`, { method: 'POST' }));
+    return act(button, () => api(`/api/orgs/${id}/resume`, { method: 'POST' }));
   }
   if (button.classList.contains('act-rotate')) {
     if (!confirm('Issue a new API key? Backends using the old one stop working.')) return;
-    return act(root, () =>
+    return act(button, () =>
       api(`/api/orgs/${id}/rotate-key`, { method: 'POST', body: JSON.stringify({ apiKey: true }) }),
     );
   }
   if (button.classList.contains('act-delete')) {
-    const slug = root.querySelector('.org-url').textContent.split('.')[0];
     const typed = prompt(`This deletes the server and its recordings. Type "${slug}" to confirm.`);
     if (typed === null) return;
-    return act(root, () =>
+    return act(button, () =>
       api(`/api/orgs/${id}`, { method: 'DELETE', body: JSON.stringify({ confirm: typed }) }),
     );
   }
@@ -372,6 +440,12 @@ async function loadDashboard() {
     show('verify');
     return;
   }
+
+  document.getElementById('account-email').textContent = me.owner.email;
+  document.getElementById('dash-lede').textContent =
+    me.orgs.length === 1 ? 'One server.' : `${me.orgs.length} servers.`;
+  document.getElementById('add-org').hidden = me.orgs.length >= me.limits.orgsPerOwner;
+
   const list = document.getElementById('orgs');
   list.replaceChildren(...me.orgs.map(renderOrg));
   show('dashboard');

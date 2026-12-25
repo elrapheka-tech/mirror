@@ -5,6 +5,12 @@ export interface ControlConfig {
   host: string;
   port: number;
   publicDir: string;
+  /**
+   * The room app's assets, which the control plane serves too when it has none of its own at
+   * that path: one stylesheet, one theme script, one icon sprite and one font for both, rather
+   * than a copy here that drifts from the app everyone else sees.
+   */
+  sharedDir: string;
   /** Where org records are kept. Written readable by the server user only. */
   orgsFile: string;
   /** Signs session cookies and verification links. */
@@ -134,6 +140,7 @@ export function loadControlConfig(env: NodeJS.ProcessEnv = process.env): Control
     host: str(env, 'CONTROL_HOST', '0.0.0.0'),
     port: num(env, 'CONTROL_PORT', 7890),
     publicDir: path.resolve(repoRoot, str(env, 'CONTROL_PUBLIC_DIR', 'apps/control/public')),
+    sharedDir: path.resolve(repoRoot, str(env, 'WEB_PUBLIC_DIR', 'apps/web/public')),
     orgsFile: path.resolve(repoRoot, str(env, 'CONTROL_ORGS_FILE', 'data/orgs.json')),
     secretFile: path.resolve(repoRoot, str(env, 'CONTROL_SECRET_FILE', 'data/control.key')),
     secret: str(env, 'CONTROL_SECRET', ''),

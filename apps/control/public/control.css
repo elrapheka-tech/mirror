@@ -1,0 +1,365 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Only what the control plane adds. Everything else — tokens, type, buttons, fields, cards,
+ * the appbar and the theme switch — comes from the room app's style.css, which this page loads
+ * first and which the control plane serves from apps/web/public.
+ */
+
+.cp-narrow {
+  max-width: 680px;
+}
+
+.page-head.stacked {
+  display: block;
+}
+
+/* Sign-up and sign-in: one card, a little breathing room under the heading. */
+.cp-aside {
+  margin-top: 18px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 13.5px;
+}
+
+.cp-linkbtn {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 550;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.cp-linkbtn:hover {
+  text-decoration: underline;
+}
+
+.cp-error,
+.cp-ok {
+  margin: 0;
+  font-size: 13px;
+  padding: 9px 11px;
+  border-radius: var(--r);
+}
+
+.cp-error {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+
+.cp-ok {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+/* The address field: input and the fixed domain suffix on one line. */
+.cp-slug-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-slug-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cp-slug-suffix {
+  color: var(--text-3);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.hint.bad {
+  color: var(--danger-text);
+}
+
+.hint.good {
+  color: var(--success);
+}
+
+/* Check your email */
+.cp-center-card {
+  text-align: center;
+  justify-items: center;
+  padding: 32px 24px;
+}
+
+.cp-center-card h1 {
+  font-size: 20px;
+}
+
+.cp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-actions.cp-center {
+  justify-content: center;
+}
+
+.card-icon.lg {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Server cards */
+.cp-org-list {
+  display: grid;
+  gap: 14px;
+}
+
+.cp-org {
+  display: grid;
+  gap: 16px;
+}
+
+.cp-org-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-org-title {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cp-org-name {
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.cp-org-url,
+.cp-org-host {
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.cp-org-note:empty {
+  display: none;
+}
+
+.cp-org-keys {
+  display: grid;
+  gap: 14px;
+}
+
+.k-api {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.02em;
+}
+
+/* Status, in the same vocabulary as the call view's badges. */
+.cp-status {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: capitalize;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+}
+
+.cp-status.active {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: transparent;
+}
+
+.cp-status.failed {
+  color: var(--danger-text);
+  background: var(--danger-soft);
+  border-color: transparent;
+}
+
+.cp-status.suspended {
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: transparent;
+}
+
+.cp-status.provisioning,
+.cp-status.deleting {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: transparent;
+  animation: control-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes control-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-status.provisioning,
+  .cp-status.deleting {
+    animation: none;
+  }
+}
+
+/* Usage meters */
+.cp-org-usage {
+  display: grid;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.cp-meters {
+  display: grid;
+  gap: 8px;
+}
+
+.cp-meter {
+  display: grid;
+  grid-template-columns: 10.5rem 1fr auto;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.cp-meter-label {
+  color: var(--text-2);
+}
+
+.cp-meter-track {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.cp-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--success);
+  transition: width 240ms ease;
+}
+
+.cp-meter-fill.near {
+  background: var(--warning);
+}
+
+.cp-meter-fill.over {
+  background: var(--danger);
+}
+
+.cp-meter-figure {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.cp-meter-figure.wide {
+  grid-column: 2 / span 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-meter-fill {
+    transition: none;
+  }
+}
+
+/* Collapsible sections inside a card */
+.cp-org-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  list-style: none;
+}
+
+.cp-org-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cp-org-details > summary:hover {
+  color: var(--text);
+}
+
+.cp-org-details > summary .cp-chev {
+  transition: transform 120ms ease;
+}
+
+.cp-org-details[open] > summary .cp-chev {
+  transform: rotate(180deg);
+}
+
+.cp-details-body {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+textarea.input {
+  height: auto;
+  padding: 9px 10px;
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.cp-snippet {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+
+.cp-snippet code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre;
+}
+
+.cp-account {
+  margin-top: 36px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 560px) {
+  .cp-meter {
+    grid-template-columns: 1fr auto;
+  }
+
+  .cp-meter-track {
+    grid-column: 1 / span 2;
+    order: 3;
+  }
+
+  /* The domain is longer than the space beside the field, so it goes under it. */
+  .cp-slug-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cp-slug-row .input {
+    flex-basis: 100%;
+  }
+}

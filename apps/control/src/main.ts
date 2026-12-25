@@ -48,6 +48,8 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
 };
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -622,6 +624,17 @@ async function handleOperator(
   return false;
 }
 
+/** A file under `dir`, or null if the path escapes it or there is nothing there. */
+async function fileWithin(dir: string, rel: string): Promise<string | null> {
+  const file = path.resolve(dir, `.${rel}`);
+  if (!file.startsWith(dir + path.sep)) return null;
+  try {
+    return (await stat(file)).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
 async function serveStatic(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -629,24 +642,21 @@ async function serveStatic(
 ): Promise<void> {
   const page = url.pathname === '/' || url.pathname === '/dashboard' || url.pathname === '/signin';
   const rel = page ? '/index.html' : decodeURIComponent(url.pathname);
-  const file = path.resolve(config.publicDir, `.${rel}`);
-  if (!file.startsWith(config.publicDir + path.sep)) {
-    res.writeHead(403).end('forbidden');
+  // This app's own files win; anything it does not have is looked for among the room app's, so
+  // both share one stylesheet, theme script, icon sprite and font.
+  const file =
+    (await fileWithin(config.publicDir, rel)) ?? (await fileWithin(config.sharedDir, rel));
+  if (!file) {
+    res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
     return;
   }
-  try {
-    const info = await stat(file);
-    if (!info.isFile()) throw new Error('not a file');
-    const body = await readFile(file);
-    res.writeHead(200, {
-      'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
-      'content-length': body.length,
-      'cache-control': page ? 'no-store' : 'public, max-age=300',
-    });
-    res.end(req.method === 'HEAD' ? undefined : body);
-  } catch {
-    res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
-  }
+  const body = await readFile(file);
+  res.writeHead(200, {
+    'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
+    'content-length': body.length,
+    'cache-control': page ? 'no-store' : 'public, max-age=300',
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 async function handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

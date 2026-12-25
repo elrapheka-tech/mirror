@@ -171,6 +171,21 @@ Keys are per org, so one org's key is useless against another's instance, and ro
 touches nobody else. An org that wants its SDK clients to reach the instance from a different
 origin needs `CORS_ORIGINS` on the instance — see the limits below.
 
+## The dashboard
+
+The control plane's pages are the room app's pages: they load `/style.css`, `/theme.js`,
+`/icons.svg` and the same Inter font, which the control plane serves out of `apps/web/public`
+when it has no file of its own at that path. So there is one set of design tokens, one light,
+dark and system theme switch, and one set of buttons, fields and cards for both — not a copy
+here that drifts from what everyone else sees.
+
+`apps/control/public/control.css` holds **only what this app adds**, and everything it defines is
+prefixed `cp-`. That stylesheet is 5,000 lines shorter than the one it sits on, and generic names
+collide: an earlier cut of this page styled `.meter`, which is already the lobby's microphone
+level meter, and the usage bars silently rendered as nothing. Classes the design system owns
+(`btn`, `input`, `field`, `settings-card`, `page`, `hint`, `icon`) are used as they are, never
+redefined.
+
 ## Metering
 
 The control plane does not wait to be told what an instance is doing: it asks. Every
