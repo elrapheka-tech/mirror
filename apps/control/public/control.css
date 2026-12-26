@@ -374,3 +374,72 @@ textarea.input {
     order: 3;
   }
 }
+
+/* Sign-up is the one public page, so it uses the app's home-page hero rather than a lone card:
+   the pitch on the left, the form on the right, with the same accent glow behind it. Sign-in and
+   the verify screen stay centred auth cards, which is what a returning person wants. */
+.cp-points {
+  display: grid;
+  gap: 14px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cp-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.cp-points div {
+  display: grid;
+  gap: 1px;
+}
+
+.cp-points strong {
+  font-size: 13.5px;
+  font-weight: 560;
+}
+
+.cp-points span {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.cp-hero-form {
+  position: relative;
+  display: grid;
+  justify-items: center;
+}
+
+/* The glow sits behind the card, as .hero-art does on the app's home page. */
+.cp-hero-form::before {
+  content: '';
+  position: absolute;
+  inset: -48px -32px -32px;
+  border-radius: 40px;
+  background:
+    radial-gradient(60% 60% at 70% 25%, var(--accent-soft), transparent 70%),
+    radial-gradient(50% 50% at 20% 85%, rgb(47 158 102 / 8%), transparent 70%);
+  z-index: -1;
+}
+
+.cp-hero-form .auth-card {
+  max-width: 420px;
+}
+
+/* One column once the two no longer fit: the pitch, then the form under it. */
+@media (max-width: 900px) {
+  .cp-signup-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding-bottom: 48px;
+    align-content: start;
+  }
+
+  /* The card keeps its width and centres; a form stretched to the full page is unreadable. */
+  .cp-hero-form::before {
+    inset: -24px -16px;
+  }
+}

@@ -46,90 +46,128 @@
         </button>
       </header>
 
-      <main class="view auth" id="view-signup" hidden>
-        <form class="auth-card" id="signup-form" novalidate>
-          <span class="auth-mark" aria-hidden="true"
-            ><svg class="logo"><use href="/icons.svg#logo" /></svg
-          ></span>
-          <h1>Your own video rooms</h1>
-          <p class="auth-lede">
-            A Mirror server on your own address, with an API key for the SDK. Nothing is shared with
-            anyone else&rsquo;s.
-          </p>
-
-          <div class="field">
-            <label for="su-org">Organisation</label>
-            <input
-              class="input input-lg"
-              id="su-org"
-              name="orgName"
-              autocomplete="organization"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label for="su-slug">Address</label>
-            <div class="cp-slug-row">
-              <input
-                class="input input-lg"
-                id="su-slug"
-                name="slug"
-                inputmode="url"
-                spellcheck="false"
-                autocapitalize="none"
-                autocorrect="off"
-                required
-                aria-describedby="slug-hint"
-              />
-              <span class="cp-slug-suffix" id="slug-suffix"></span>
-            </div>
-            <p class="hint" id="slug-hint" role="status">
-              3 to 32 characters: lowercase letters, digits, and dashes.
+      <main class="view" id="view-signup" hidden>
+        <div class="hero cp-signup-hero">
+          <div class="hero-copy">
+            <h1>Your own video rooms, on your own address.</h1>
+            <p class="hero-lede">
+              A Mirror server built for you in a couple of minutes. Nothing is shared with anyone
+              else&rsquo;s &mdash; not the rooms, not the recordings, not the key.
             </p>
+            <ul class="cp-points">
+              <li>
+                <span class="card-icon" aria-hidden="true"
+                  ><svg class="icon sm"><use href="/icons.svg#server" /></svg
+                ></span>
+                <div>
+                  <strong>An address of your own</strong>
+                  <span id="point-host">a subdomain nobody else answers on</span>
+                </div>
+              </li>
+              <li>
+                <span class="card-icon" aria-hidden="true"
+                  ><svg class="icon sm"><use href="/icons.svg#key" /></svg
+                ></span>
+                <div>
+                  <strong>An API key for the SDK</strong>
+                  <span>Put rooms inside your own app.</span>
+                </div>
+              </li>
+              <li>
+                <span class="card-icon" aria-hidden="true"
+                  ><svg class="icon sm"><use href="/icons.svg#shield" /></svg
+                ></span>
+                <div>
+                  <strong>Recordings stay on your server</strong>
+                  <span>Not pooled, not ours to read.</span>
+                </div>
+              </li>
+            </ul>
           </div>
 
-          <div class="field">
-            <label for="su-name">Your name</label>
-            <input class="input input-lg" id="su-name" name="name" autocomplete="name" required />
-          </div>
+          <div class="cp-hero-form">
+            <form class="auth-card" id="signup-form" novalidate>
+              <div class="field">
+                <label for="su-org">Organisation</label>
+                <input
+                  class="input input-lg"
+                  id="su-org"
+                  name="orgName"
+                  autocomplete="organization"
+                  required
+                />
+              </div>
 
-          <div class="field">
-            <label for="su-email">Email</label>
-            <input
-              class="input input-lg"
-              id="su-email"
-              name="email"
-              type="email"
-              autocomplete="email"
-              required
-            />
-          </div>
+              <div class="field">
+                <label for="su-slug">Address</label>
+                <div class="cp-slug-row">
+                  <input
+                    class="input input-lg"
+                    id="su-slug"
+                    name="slug"
+                    inputmode="url"
+                    spellcheck="false"
+                    autocapitalize="none"
+                    autocorrect="off"
+                    required
+                    aria-describedby="slug-hint"
+                  />
+                  <span class="cp-slug-suffix" id="slug-suffix"></span>
+                </div>
+                <p class="hint" id="slug-hint" role="status">
+                  3 to 32 characters: lowercase letters, digits, and dashes.
+                </p>
+              </div>
 
-          <div class="field">
-            <label for="su-password">Password</label>
-            <input
-              class="input input-lg"
-              id="su-password"
-              name="password"
-              type="password"
-              autocomplete="new-password"
-              minlength="8"
-              required
-              aria-describedby="su-password-hint"
-            />
-            <p class="hint" id="su-password-hint">
-              At least 8 characters. You will sign in to your server with it too.
-            </p>
-          </div>
+              <div class="field">
+                <label for="su-name">Your name</label>
+                <input
+                  class="input input-lg"
+                  id="su-name"
+                  name="name"
+                  autocomplete="name"
+                  required
+                />
+              </div>
 
-          <p class="cp-error" id="signup-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary btn-xl">Create my server</button>
-          <p class="auth-foot">
-            Already have one?
-            <button type="button" class="cp-linkbtn" data-go="signin">Sign in</button>
-          </p>
-        </form>
+              <div class="field">
+                <label for="su-email">Email</label>
+                <input
+                  class="input input-lg"
+                  id="su-email"
+                  name="email"
+                  type="email"
+                  autocomplete="email"
+                  required
+                />
+              </div>
+
+              <div class="field">
+                <label for="su-password">Password</label>
+                <input
+                  class="input input-lg"
+                  id="su-password"
+                  name="password"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="8"
+                  required
+                  aria-describedby="su-password-hint"
+                />
+                <p class="hint" id="su-password-hint">
+                  At least 8 characters. You will sign in to your server with it too.
+                </p>
+              </div>
+
+              <p class="cp-error" id="signup-error" role="alert" hidden></p>
+              <button type="submit" class="btn btn-primary btn-xl">Create my server</button>
+              <p class="auth-foot">
+                Already have one?
+                <button type="button" class="cp-linkbtn" data-go="signin">Sign in</button>
+              </p>
+            </form>
+          </div>
+        </div>
       </main>
 
       <main class="view auth" id="view-signin" hidden>

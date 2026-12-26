@@ -470,6 +470,8 @@ async function init() {
     /* the suffix is cosmetic; a failure here must not stop the form working */
   }
   document.getElementById('slug-suffix').textContent = baseDomain ? `.${baseDomain}` : '';
+  // The pitch names a real example rather than describing one, so it reads as this server's.
+  if (baseDomain) document.getElementById('point-host').textContent = `your-team.${baseDomain}`;
   await loadDashboard();
 }
 
