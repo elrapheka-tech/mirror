@@ -62,6 +62,7 @@ export interface PublicInvite {
 export const SESSION_COOKIE = 'mirror_session';
 export const SESSION_TTL_SEC = 30 * 24 * 3600;
 const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
+const RESET_TTL_MS = 24 * 3600 * 1000;
 export const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 200;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -388,24 +389,25 @@ export class AccountStore {
   }
 
   /** Makes a one-time link that lets a user choose a new password. Older reset links stop working. */
-  async createReset(by: string, userId: string): Promise<string> {
+  async createReset(by: string, userId: string): Promise<{ token: string; expiresAt: number }> {
     const user = this.byId(userId);
     if (!user) throw new AccountError('No such account.', 404);
     const now = Date.now();
     this.data.invites = this.data.invites.filter((i) => i.expiresAt > now && i.userId !== userId);
     const token = randomBytes(24).toString('base64url');
+    const expiresAt = now + RESET_TTL_MS;
     this.data.invites.push({
       id: randomUUID(),
       tokenHash: sha256(token),
       email: user.email,
       role: user.role,
       createdAt: now,
-      expiresAt: now + 24 * 3600 * 1000,
+      expiresAt,
       createdBy: by,
       userId,
     });
     await this.save();
-    return token;
+    return { token, expiresAt };
   }
 
   private findInvite(token: string): InviteRecord | undefined {

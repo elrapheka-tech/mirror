@@ -142,6 +142,71 @@ export async function sendMeetingEmail(
   return result;
 }
 
+/** An invite or password reset link, sent to the one address it was made for. */
+export interface AccountLink {
+  kind: 'invite' | 'reset';
+  /** The admin who made it, for the line that says who is asking. */
+  by: string;
+  /** The absolute link, e.g. https://meet.example.com/invite/<token>. */
+  url: string;
+  /** When the link stops working, so the message and the page agree on how long it lasts. */
+  expiresAt: number;
+  /** Worth naming in an invitation: an admin can invite others and change the server. */
+  role: 'admin' | 'member';
+  /** This server's hostname, which is how someone recognises which Mirror this is. */
+  host: string;
+}
+
+/** "2 days", "24 hours": derived, so it never drifts from the link's real life. */
+function lasts(expiresAt: number): string {
+  const hours = Math.max(1, Math.round((expiresAt - Date.now()) / 3_600_000));
+  return hours >= 48 ? `${Math.round(hours / 24)} days` : `${hours} hours`;
+}
+
+function accountMessage(link: AccountLink) {
+  const invite = link.kind === 'invite';
+  const subject = invite ? `${link.by} invited you to Mirror` : 'Reset your Mirror password';
+  const lead = invite
+    ? `${link.by} invited you to Mirror at ${link.host}.`
+    : `${link.by} made you a link to choose a new password for Mirror at ${link.host}.`;
+  const action = invite ? 'Set your password' : 'Choose a new password';
+  const notes = [
+    `The link works once and expires in ${lasts(link.expiresAt)}.`,
+    invite && link.role === 'admin'
+      ? 'You join as an admin, so you can invite other people and change the server settings.'
+      : '',
+    invite
+      ? 'If you were not expecting this, ignore this message.'
+      : 'Your current password keeps working until you use the link. If you did not ask for this, tell your admin.',
+  ].filter(Boolean);
+  const text = [lead, '', `${action}: ${link.url}`, '', ...notes].join('\n');
+  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f7f7f8;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color:#19191c">
+<div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e6e6e9;border-radius:12px;padding:24px">
+<p style="margin:0 0 20px;font-size:15px">${escapeHtml(lead)}</p>
+<a href="${escapeHtml(link.url)}" style="display:inline-block;background:#5e6ad2;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:14px">${action}</a>
+<p style="margin:12px 0 0;font-size:12.5px;color:#8d8d96">${escapeHtml(link.url)}</p>
+${notes.map((n) => `<p style="margin:16px 0 0;font-size:13.5px;color:#5b5b65">${escapeHtml(n)}</p>`).join('')}
+</div></body></html>`;
+  return { subject, text, html };
+}
+
+/** Sends one invite or reset link. Throws, so the caller can tell the admin it did not go. */
+export async function sendAccountEmail(email: EmailSetting, to: Recipient, link: AccountLink): Promise<void> {
+  const { subject, text, html } = accountMessage(link);
+  const t = transport(email);
+  try {
+    await t.sendMail({
+      from: email.from,
+      to: to.name ? { name: to.name, address: to.email } : to.email,
+      subject,
+      text,
+      html,
+    });
+  } finally {
+    t.close();
+  }
+}
+
 /** Checks the settings by sending a short message to one address. */
 export async function sendTestEmail(email: EmailSetting, to: string): Promise<void> {
   const t = transport(email);

@@ -188,7 +188,7 @@ Members schedule meetings from the home page or **Meetings**. A scheduled meetin
 | `POST /auth/login`, `POST /auth/logout` | none | Body `{ email, password }`. Sets or clears the session cookie. Five wrong passwords lock the email for a while |
 | `GET`, `POST /auth/invites/:token` | invite link | Describe, or accept with `{ name, email, password }` |
 | `PATCH /auth/me`, `POST /auth/password` | member | `{ name }`; `{ current, next }` |
-| `GET /admin/users`, `POST /admin/invites`, `DELETE /admin/invites/:id`, `PATCH`/`DELETE /admin/users/:id`, `POST /admin/users/:id/reset` | admin | Manage people and invites |
+| `GET /admin/users`, `POST /admin/invites`, `DELETE /admin/invites/:id`, `PATCH`/`DELETE /admin/users/:id`, `POST /admin/users/:id/reset` | admin | Manage people and invites. Creating an invite or a reset link emails it to the address it was made for when email is set up; the answer's `email` field says whether it went, and the link is returned either way |
 | `GET /api/recordings` | member | Recordings the user may see: meetings they were in, or all for admins |
 | `GET /api/recordings/:id` | member | One recording with its transcript lines, notes, people, and files |
 | `GET /api/recordings/:id/files/:name` | member | A file listed in the manifest, with byte ranges; `?download` saves it |

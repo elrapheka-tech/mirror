@@ -595,7 +595,10 @@ async function refreshPeople() {
         const data = await api('POST', `/admin/users/${user.id}/reset`);
         $('#invite-link').value = `${location.origin}${data.path}`;
         $('#invite-result').hidden = false;
-        $('#invite-result-label').textContent = `Password reset link for ${user.name}. It works once and expires in 24 hours.`;
+        $('#invite-result-label').textContent = data.email?.ok
+          ? `Reset link emailed to ${data.email.to}. The same link, if you need it:`
+          : `Password reset link for ${user.name}. It works once and expires in 24 hours.`;
+        $('#invite-create-error').textContent = data.email?.ok === false ? `The link was made but not sent: ${data.email.error}` : '';
         $('#invite-create').scrollIntoView({ block: 'nearest' });
       });
     const controls = [role, reset];
@@ -639,9 +642,12 @@ $('#invite-create').addEventListener('submit', async (event) => {
     const data = await api('POST', '/admin/invites', { email: email || undefined, role: $('#invite-new-role').value });
     $('#invite-link').value = `${location.origin}${data.path}`;
     $('#invite-result').hidden = false;
-    $('#invite-result-label').textContent = 'Invite link. Send it to them:';
+    $('#invite-result-label').textContent = data.email?.ok
+      ? `Invitation emailed to ${data.email.to}. The same link, if you need it:`
+      : 'Invite link. Send it to them:';
+    if (data.email?.ok === false) $('#invite-create-error').textContent = `The invite was made but not sent: ${data.email.error}`;
     $('#invite-new-email').value = '';
-    $('#invite-link').select();
+    if (!data.email?.ok) $('#invite-link').select();
     await refreshPeople();
   } catch (err) {
     $('#invite-create-error').textContent = err.message;

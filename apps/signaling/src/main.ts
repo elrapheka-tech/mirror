@@ -32,7 +32,7 @@ import {
 import { AccountError, AccountStore, SESSION_COOKIE, SESSION_TTL_SEC, type PublicUser } from './accounts.ts';
 import { CalendarSync, CalendarSyncError, PROVIDERS, type Provider } from './calendar-sync.ts';
 import { loadConfig } from './config.ts';
-import { sendMeetingEmail, sendTestEmail, type Recipient } from './mailer.ts';
+import { sendAccountEmail, sendMeetingEmail, sendTestEmail, type AccountLink, type Recipient } from './mailer.ts';
 import {
   addToCalendarLinks,
   describeRecurrence,
@@ -802,6 +802,28 @@ async function handleMeetings(req: http.IncomingMessage, res: http.ServerRespons
   return true;
 }
 
+/**
+ * Emails an invite or reset link, when there is an address to send it to and a mailer set up.
+ * A failure is reported back rather than thrown: the link itself was made, and the admin can
+ * still copy it, so losing the whole request over a mail server would be the worse answer.
+ */
+async function emailAccountLink(
+  req: http.IncomingMessage,
+  to: Recipient | null,
+  link: Omit<AccountLink, 'host'>,
+): Promise<{ to: string; ok: boolean; error?: string } | null> {
+  const email = settings.get().email;
+  if (!to || !email) return null;
+  try {
+    await sendAccountEmail(email, to, { ...link, host: hostName(publicOrigin(req)) });
+    console.log(`[signaling] emailed a ${link.kind} link to ${to.email}`);
+    return { to: to.email, ok: true };
+  } catch (err) {
+    console.warn(`[signaling] could not email the ${link.kind} link to ${to.email}: ${(err as Error).message}`);
+    return { to: to.email, ok: false, error: (err as Error).message };
+  }
+}
+
 /** Admin-only account management: members and invites. Returns false for other paths. */
 async function handleTeam(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
   if (!url.pathname.startsWith('/admin/users') && !url.pathname.startsWith('/admin/invites')) return false;
@@ -823,7 +845,13 @@ async function handleTeam(req: http.IncomingMessage, res: http.ServerResponse, u
     if (route === 'POST /admin/invites') {
       const body = await readJson(req);
       const { token, invite } = await accounts.createInvite(me.id, body);
-      sendJson(res, 200, { invite, path: `/invite/${token}` });
+      const path = `/invite/${token}`;
+      const email = await emailAccountLink(
+        req,
+        invite.email ? { email: invite.email, name: '' } : null,
+        { kind: 'invite', by: me.name, url: `${publicOrigin(req)}${path}`, expiresAt: invite.expiresAt, role: invite.role },
+      );
+      sendJson(res, 200, { invite, path, email });
       return true;
     }
     const inviteId = /^\/admin\/invites\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
@@ -834,7 +862,15 @@ async function handleTeam(req: http.IncomingMessage, res: http.ServerResponse, u
     }
     const resetId = /^\/admin\/users\/([0-9a-f-]{36})\/reset$/.exec(url.pathname)?.[1];
     if (req.method === 'POST' && resetId) {
-      sendJson(res, 200, { path: `/invite/${await accounts.createReset(me.id, resetId)}` });
+      const reset = await accounts.createReset(me.id, resetId);
+      const path = `/invite/${reset.token}`;
+      const user = accounts.findById(resetId);
+      const email = await emailAccountLink(
+        req,
+        user ? { email: user.email, name: user.name } : null,
+        { kind: 'reset', by: me.name, url: `${publicOrigin(req)}${path}`, expiresAt: reset.expiresAt, role: user?.role ?? 'member' },
+      );
+      sendJson(res, 200, { path, email });
       return true;
     }
     const userId = /^\/admin\/users\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
