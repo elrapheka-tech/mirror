@@ -13,62 +13,66 @@
     <script src="/theme.js"></script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to content</a>
+    <a class="skip" href="#views">Skip to content</a>
 
-    <header class="appbar">
-      <a class="brand" href="/" translate="no">
-        <span class="brand-mark" aria-hidden="true"
-          ><svg class="logo"><use href="/icons.svg#logo" /></svg
-        ></span>
-        Mirror
-      </a>
-      <span class="spacer"></span>
-      <div class="theme-switch" role="group" aria-label="Theme">
-        <button
-          type="button"
-          data-theme-choice="system"
-          title="Match the system"
-          aria-label="Match the system"
-        >
-          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
-        </button>
-        <button type="button" data-theme-choice="light" title="Light" aria-label="Light">
-          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>
-        </button>
-        <button type="button" data-theme-choice="dark" title="Dark" aria-label="Dark">
-          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#moon" /></svg>
-        </button>
-      </div>
-      <button class="btn btn-ghost btn-sm" id="signout" hidden>
-        <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#log-out" /></svg>
-        <span>Sign out</span>
-      </button>
-    </header>
-
-    <main id="main" class="page cp-narrow">
-      <!-- Sign up -->
-      <section class="view" id="view-signup" hidden>
-        <div class="page-head stacked">
-          <div>
-            <h1>Your own video rooms</h1>
-            <p class="page-lede">
-              A Mirror server on your own address, with an API key for the SDK. Nothing is shared
-              with anyone else&rsquo;s.
-            </p>
-          </div>
+    <div id="views">
+      <header class="appbar">
+        <a class="brand" href="/" translate="no">
+          <span class="brand-mark" aria-hidden="true"
+            ><svg class="logo"><use href="/icons.svg#logo" /></svg
+          ></span>
+          Mirror
+        </a>
+        <span class="spacer"></span>
+        <div class="theme-switch" role="group" aria-label="Theme">
+          <button
+            type="button"
+            data-theme-choice="system"
+            title="Match the system"
+            aria-label="Match the system"
+          >
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#monitor" /></svg>
+          </button>
+          <button type="button" data-theme-choice="light" title="Light" aria-label="Light">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#sun" /></svg>
+          </button>
+          <button type="button" data-theme-choice="dark" title="Dark" aria-label="Dark">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#moon" /></svg>
+          </button>
         </div>
+        <button class="btn btn-ghost btn-sm" id="signout" hidden>
+          <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#log-out" /></svg>
+          <span>Sign out</span>
+        </button>
+      </header>
 
-        <form class="settings-card stack" id="signup-form" novalidate>
+      <main class="view auth" id="view-signup" hidden>
+        <form class="auth-card" id="signup-form" novalidate>
+          <span class="auth-mark" aria-hidden="true"
+            ><svg class="logo"><use href="/icons.svg#logo" /></svg
+          ></span>
+          <h1>Your own video rooms</h1>
+          <p class="auth-lede">
+            A Mirror server on your own address, with an API key for the SDK. Nothing is shared with
+            anyone else&rsquo;s.
+          </p>
+
           <div class="field">
             <label for="su-org">Organisation</label>
-            <input class="input" id="su-org" name="orgName" autocomplete="organization" required />
+            <input
+              class="input input-lg"
+              id="su-org"
+              name="orgName"
+              autocomplete="organization"
+              required
+            />
           </div>
 
           <div class="field">
             <label for="su-slug">Address</label>
             <div class="cp-slug-row">
               <input
-                class="input"
+                class="input input-lg"
                 id="su-slug"
                 name="slug"
                 inputmode="url"
@@ -87,13 +91,13 @@
 
           <div class="field">
             <label for="su-name">Your name</label>
-            <input class="input" id="su-name" name="name" autocomplete="name" required />
+            <input class="input input-lg" id="su-name" name="name" autocomplete="name" required />
           </div>
 
           <div class="field">
             <label for="su-email">Email</label>
             <input
-              class="input"
+              class="input input-lg"
               id="su-email"
               name="email"
               type="email"
@@ -105,7 +109,7 @@
           <div class="field">
             <label for="su-password">Password</label>
             <input
-              class="input"
+              class="input input-lg"
               id="su-password"
               name="password"
               type="password"
@@ -120,23 +124,26 @@
           </div>
 
           <p class="cp-error" id="signup-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary btn-lg btn-block">Create my server</button>
+          <button type="submit" class="btn btn-primary btn-xl">Create my server</button>
+          <p class="auth-foot">
+            Already have one?
+            <button type="button" class="cp-linkbtn" data-go="signin">Sign in</button>
+          </p>
         </form>
+      </main>
 
-        <p class="cp-aside">
-          Already have one?
-          <button type="button" class="cp-linkbtn" data-go="signin">Sign in</button>
-        </p>
-      </section>
+      <main class="view auth" id="view-signin" hidden>
+        <form class="auth-card" id="signin-form" novalidate>
+          <span class="auth-mark" aria-hidden="true"
+            ><svg class="logo"><use href="/icons.svg#logo" /></svg
+          ></span>
+          <h1>Sign in to Mirror</h1>
+          <p class="auth-lede">Use the email and password you signed up with.</p>
 
-      <!-- Sign in -->
-      <section class="view" id="view-signin" hidden>
-        <div class="page-head stacked"><h1>Sign in</h1></div>
-        <form class="settings-card stack" id="signin-form" novalidate>
           <div class="field">
             <label for="si-email">Email</label>
             <input
-              class="input"
+              class="input input-lg"
               id="si-email"
               name="email"
               type="email"
@@ -144,10 +151,11 @@
               required
             />
           </div>
+
           <div class="field">
             <label for="si-password">Password</label>
             <input
-              class="input"
+              class="input input-lg"
               id="si-password"
               name="password"
               type="password"
@@ -155,97 +163,96 @@
               required
             />
           </div>
-          <p class="cp-error" id="signin-error" role="alert" hidden></p>
-          <button type="submit" class="btn btn-primary btn-lg btn-block">Sign in</button>
-        </form>
-        <p class="cp-aside">
-          Need a server?
-          <button type="button" class="cp-linkbtn" data-go="signup">Create one</button>
-        </p>
-      </section>
 
-      <!-- Confirm your email -->
-      <section class="view" id="view-verify" hidden>
-        <div class="settings-card stack cp-center-card">
-          <span class="card-icon lg" aria-hidden="true">
-            <svg class="icon lg"><use href="/icons.svg#mail" /></svg>
-          </span>
+          <p class="cp-error" id="signin-error" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary btn-xl">Sign in</button>
+          <p class="auth-foot">
+            Need a server?
+            <button type="button" class="cp-linkbtn" data-go="signup">Create one</button>
+          </p>
+        </form>
+      </main>
+
+      <main class="view auth" id="view-verify" hidden>
+        <div class="auth-card cp-auth-center">
+          <span class="auth-mark" aria-hidden="true"
+            ><svg class="icon"><use href="/icons.svg#mail" /></svg
+          ></span>
           <h1>Check your email</h1>
-          <p class="page-lede">
+          <p class="auth-lede">
             We sent a confirmation link to <strong id="verify-email"></strong>. Your server is built
             once you confirm.
           </p>
-          <div class="cp-actions cp-center">
-            <button class="btn" id="resend" type="button">
-              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
-              <span>Send it again</span>
-            </button>
-          </div>
+          <button class="btn btn-xl" id="resend" type="button">
+            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>
+            <span>Send it again</span>
+          </button>
           <p class="cp-ok" id="resend-ok" role="status" hidden>Sent.</p>
         </div>
-      </section>
+      </main>
 
-      <!-- Dashboard -->
-      <section class="view" id="view-dashboard" hidden>
-        <div class="page-head">
-          <div>
-            <h1>Your servers</h1>
-            <p class="page-lede" id="dash-lede"></p>
+      <main class="view" id="view-dashboard" hidden>
+        <div class="page cp-narrow">
+          <div class="page-head">
+            <div>
+              <h1>Your servers</h1>
+              <p class="page-lede" id="dash-lede"></p>
+            </div>
+            <button class="btn" id="add-org" type="button" hidden>
+              <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#plus" /></svg>
+              <span>New server</span>
+            </button>
           </div>
-          <button class="btn" id="add-org" type="button" hidden>
-            <svg class="icon sm" aria-hidden="true"><use href="/icons.svg#plus" /></svg>
-            <span>New server</span>
-          </button>
-        </div>
 
-        <p class="cp-error" id="dash-error" role="alert" hidden></p>
-        <div id="orgs" class="cp-org-list"></div>
+          <p class="cp-error" id="dash-error" role="alert" hidden></p>
+          <div id="orgs" class="cp-org-list"></div>
 
-        <section class="settings-section cp-account">
-          <header>
-            <h2>Your account</h2>
-            <p>Signed in as <strong id="account-email"></strong>.</p>
-          </header>
-          <form class="settings-card stack" id="password-form" novalidate>
-            <div class="field">
-              <label for="pw-current">Current password</label>
-              <input
-                class="input"
-                id="pw-current"
-                name="current"
-                type="password"
-                autocomplete="current-password"
-                required
-              />
-            </div>
-            <div class="field">
-              <label for="pw-next">New password</label>
-              <input
-                class="input"
-                id="pw-next"
-                name="next"
-                type="password"
-                autocomplete="new-password"
-                minlength="8"
-                required
-                aria-describedby="pw-hint"
-              />
-              <p class="hint" id="pw-hint">
-                This is your sign-in here. Your server keeps its own password &mdash; change that
-                under Settings &gt; People on the server itself.
+          <section class="settings-section cp-account">
+            <header>
+              <h2>Your account</h2>
+              <p>Signed in as <strong id="account-email"></strong>.</p>
+            </header>
+            <form class="settings-card stack" id="password-form" novalidate>
+              <div class="field">
+                <label for="pw-current">Current password</label>
+                <input
+                  class="input"
+                  id="pw-current"
+                  name="current"
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                />
+              </div>
+              <div class="field">
+                <label for="pw-next">New password</label>
+                <input
+                  class="input"
+                  id="pw-next"
+                  name="next"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="8"
+                  required
+                  aria-describedby="pw-hint"
+                />
+                <p class="hint" id="pw-hint">
+                  This is your sign-in here. Your server keeps its own password &mdash; change that
+                  under Settings &gt; People on the server itself.
+                </p>
+              </div>
+              <p class="cp-error" id="password-error" role="alert" hidden></p>
+              <p class="cp-ok" id="password-ok" role="status" hidden>
+                Changed. Your other sessions are signed out.
               </p>
-            </div>
-            <p class="cp-error" id="password-error" role="alert" hidden></p>
-            <p class="cp-ok" id="password-ok" role="status" hidden>
-              Changed. Your other sessions are signed out.
-            </p>
-            <div class="cp-actions">
-              <button type="submit" class="btn">Change password</button>
-            </div>
-          </form>
-        </section>
-      </section>
-    </main>
+              <div class="cp-actions">
+                <button type="submit" class="btn">Change password</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </main>
+    </div>
 
     <template id="tpl-org">
       <article class="settings-card cp-org">

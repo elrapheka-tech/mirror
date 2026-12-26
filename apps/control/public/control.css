@@ -13,14 +13,6 @@
   display: block;
 }
 
-/* Sign-up and sign-in: one card, a little breathing room under the heading. */
-.cp-aside {
-  margin-top: 18px;
-  text-align: center;
-  color: var(--text-2);
-  font-size: 13.5px;
-}
-
 .cp-linkbtn {
   border: none;
   background: none;
@@ -53,22 +45,51 @@
   background: var(--success-soft);
 }
 
-/* The address field: input and the fixed domain suffix on one line. */
+/* The address field. The slug and the domain it sits under are one address, so they are one
+   control: a box styled like .input-lg with a borderless input in it, rather than a field with
+   loose text beside it. The focus ring belongs to the box, which is why it uses :focus-within. */
 .cp-slug-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  height: 42px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color 100ms ease,
+    box-shadow 100ms ease;
+}
+
+.cp-slug-row:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .cp-slug-row .input {
   flex: 1;
   min-width: 0;
+  height: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+
+.cp-slug-row .input:focus {
+  box-shadow: none;
 }
 
 .cp-slug-suffix {
+  flex: none;
+  min-width: 0;
+  max-width: 62%;
+  overflow: hidden;
   color: var(--text-3);
-  font-size: 13.5px;
+  font-size: 13px;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .hint.bad {
@@ -79,15 +100,15 @@
   color: var(--success);
 }
 
-/* Check your email */
-.cp-center-card {
+/* Check your email: the auth card, centred, with an icon in the mark instead of the logo. */
+.cp-auth-center {
   text-align: center;
   justify-items: center;
-  padding: 32px 24px;
 }
 
-.cp-center-card h1 {
-  font-size: 20px;
+.cp-auth-center .auth-mark .icon {
+  width: 22px;
+  height: 22px;
 }
 
 .cp-actions {
@@ -351,15 +372,5 @@ textarea.input {
   .cp-meter-track {
     grid-column: 1 / span 2;
     order: 3;
-  }
-
-  /* The domain is longer than the space beside the field, so it goes under it. */
-  .cp-slug-row {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .cp-slug-row .input {
-    flex-basis: 100%;
   }
 }
