@@ -610,20 +610,37 @@
                   </div>
                 </div>
                 <div class="ai-row">
-                  <label class="field"><span class="field-label">Server</span><input id="em-host" class="input" placeholder="smtp.example.com" autocomplete="off" spellcheck="false" /></label>
-                  <label class="field"><span class="field-label">Security</span>
-                    <select id="em-security" class="input">
-                      <option value="starttls">STARTTLS (587)</option>
-                      <option value="tls">TLS (465)</option>
-                      <option value="none">None</option>
+                  <label class="field"><span class="field-label">Send with</span>
+                    <select id="em-transport" class="input">
+                      <option value="smtp">An SMTP server</option>
+                      <option value="api">A mailer's API</option>
                     </select>
                   </label>
-                  <label class="field"><span class="field-label">Port</span><input id="em-port" class="input" inputmode="numeric" placeholder="587" autocomplete="off" /></label>
-                </div>
-                <div class="ai-row">
-                  <label class="field"><span class="field-label">User name</span><input id="em-user" class="input" autocomplete="off" spellcheck="false" /></label>
-                  <label class="field"><span class="field-label">Password</span><input id="em-pass" class="input" type="password" autocomplete="new-password" /></label>
                   <label class="field wide"><span class="field-label">From</span><input id="em-from" class="input" placeholder="Mirror &lt;meetings@example.com&gt;" autocomplete="off" /></label>
+                </div>
+                <div id="em-smtp">
+                  <div class="ai-row">
+                    <label class="field"><span class="field-label">Server</span><input id="em-host" class="input" placeholder="smtp.example.com" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field"><span class="field-label">Security</span>
+                      <select id="em-security" class="input">
+                        <option value="starttls">STARTTLS (587)</option>
+                        <option value="tls">TLS (465)</option>
+                        <option value="none">None</option>
+                      </select>
+                    </label>
+                    <label class="field"><span class="field-label">Port</span><input id="em-port" class="input" inputmode="numeric" placeholder="587" autocomplete="off" /></label>
+                  </div>
+                  <div class="ai-row">
+                    <label class="field"><span class="field-label">User name</span><input id="em-user" class="input" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field"><span class="field-label">Password</span><input id="em-pass" class="input" type="password" autocomplete="new-password" /></label>
+                  </div>
+                </div>
+                <div id="em-api">
+                  <div class="ai-row">
+                    <label class="field wide"><span class="field-label">Mailer address</span><input id="em-api-url" class="input" placeholder="https://mailer.example.com" autocomplete="off" spellcheck="false" /></label>
+                    <label class="field wide"><span class="field-label">Server API key</span><input id="em-api-key" class="input" type="password" autocomplete="new-password" /></label>
+                  </div>
+                  <p class="hint">A Postal mailer. Each message is posted to its HTTP API, so nothing needs an outgoing SMTP port. Take the key from that mail server's own Credentials page, and send from a domain it is allowed to send for.</p>
                 </div>
                 <div class="app-block">
                   <strong>Replies from calendar apps <span class="hint">(optional)</span></strong>

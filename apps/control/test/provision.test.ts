@@ -42,6 +42,40 @@ const instance: OrgInstance = {
   jwtSecret: 'jwt-secret',
 };
 
+test('an instance is handed the shared mailer, sending under the org name', () => {
+  const env = envFor(
+    org,
+    instance,
+    config({
+      CONTROL_SMTP_API_URL: 'https://mailer.example.com',
+      CONTROL_SMTP_API_KEY: 'server-key',
+      CONTROL_SMTP_FROM: 'Mirror <no-reply@example.com>',
+    }),
+  );
+  assert.equal(env.SMTP_API_URL, 'https://mailer.example.com');
+  assert.equal(env.SMTP_API_KEY, 'server-key');
+  // The address has to stay on the mailer's own domain; only the name in front of it changes.
+  assert.equal(env.SMTP_FROM, 'Acme Inc <no-reply@example.com>');
+});
+
+test('an instance gets no mailer when sharing is off, or when the mailer is SMTP', () => {
+  const shared = {
+    CONTROL_SMTP_API_URL: 'https://mailer.example.com',
+    CONTROL_SMTP_API_KEY: 'server-key',
+  };
+  assert.equal(
+    envFor(org, instance, config({ ...shared, CONTROL_SMTP_SHARE_WITH_INSTANCES: 'false' }))
+      .SMTP_API_URL,
+    undefined,
+  );
+  // An instance reads no SMTP settings from its environment, so there is nothing to pass on.
+  assert.equal(
+    envFor(org, instance, config({ CONTROL_SMTP_HOST: 'smtp.example.com' })).SMTP_API_URL,
+    undefined,
+  );
+  assert.equal(envFor(org, instance, config()).SMTP_FROM, undefined);
+});
+
 test('docker names are derived from the slug and stay distinct', () => {
   assert.deepEqual(names(org, config()), {
     container: 'mirror-org-acme',

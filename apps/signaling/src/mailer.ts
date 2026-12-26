@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Meeting invitations by email, through the SMTP server an admin sets in Settings > Server.
+// Meeting invitations by email, through the SMTP server or the mailer API an admin sets in
+// Settings > Server.
 //
 // Every message carries the meeting as an iCalendar invitation (text/calendar; method=REQUEST
 // or CANCEL), which mail clients show with accept and decline buttons and put in the calendar.
 // Each recipient gets their own message.
 import nodemailer from 'nodemailer';
 
+import { apiTransport, type MailTransport } from './mail-api.ts';
 import { describeRecurrence, meetingEnd, meetingLink, toIcs, type Meeting } from './meetings.ts';
 import type { EmailSetting } from './settings.ts';
 
@@ -25,7 +27,8 @@ export interface SendOptions {
   answerLink: (email: string) => string;
 }
 
-function transport(email: EmailSetting) {
+function transport(email: EmailSetting): MailTransport {
+  if (email.transport === 'api') return apiTransport({ url: email.apiUrl, key: email.apiKey });
   return nodemailer.createTransport({
     host: email.host,
     port: email.port,

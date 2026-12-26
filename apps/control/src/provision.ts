@@ -71,6 +71,13 @@ export function labelsFor(org: OrgRecord, config: ControlConfig): Record<string,
   return labels;
 }
 
+/** The control plane's own sending address, under the org's name: `Acme Inc <no-reply@...>`. */
+function senderFor(org: OrgRecord, from: string): string {
+  const address = (from.match(/<([^>]*)>/)?.[1] ?? from).trim();
+  const name = org.name.replace(/["<>\\]/g, '').trim();
+  return name && address ? `${name} <${address}>` : from;
+}
+
 export function envFor(
   org: OrgRecord,
   instance: OrgInstance,
@@ -95,6 +102,14 @@ export function envFor(
   if (org.corsOrigins.length > 0) {
     // Lets an SDK client served from the org's own site read /config and /rooms/:id.
     env.CORS_ORIGINS = org.corsOrigins.join(',');
+  }
+  if (config.mail?.transport === 'api' && config.shareMailWithInstances) {
+    // One mailer for every instance, so an org's admin gets working invitations with nothing to
+    // fill in. The address has to stay on a domain the mailer may send for, so only the name in
+    // front of it becomes the org's.
+    env.SMTP_API_URL = config.mail.url;
+    env.SMTP_API_KEY = config.mail.key;
+    env.SMTP_FROM = senderFor(org, config.mail.from);
   }
   if (config.turn && config.turn.urls.length > 0) {
     // One relay for every instance: a host can only bind 3478 once.

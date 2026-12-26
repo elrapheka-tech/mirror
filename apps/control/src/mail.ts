@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The two messages the control plane sends: confirm your address, and your instance is ready.
 //
-// Without SMTP configured the links are written to the log instead, so a single-operator
-// deployment can run without a mail server and still finish a sign-up by hand.
+// Without a mailer configured the links are written to the log instead, so a single-operator
+// deployment can run without one and still finish a sign-up by hand.
 import nodemailer from 'nodemailer';
 
-import type { ControlConfig } from './config.ts';
+import { apiTransport, type MailTransport } from '@mirror/signaling/mail-api';
+
+import type { ControlConfig, MailDelivery } from './config.ts';
 import type { QuotaReport } from './usage.ts';
 
 function escapeHtml(s: string): string {
@@ -15,14 +17,15 @@ function escapeHtml(s: string): string {
   );
 }
 
-function transport(smtp: NonNullable<ControlConfig['smtp']>) {
+function transport(mail: MailDelivery): MailTransport {
+  if (mail.transport === 'api') return apiTransport({ url: mail.url, key: mail.key });
   return nodemailer.createTransport({
-    host: smtp.host,
-    port: smtp.port,
-    secure: smtp.security === 'tls',
-    requireTLS: smtp.security === 'starttls',
-    ignoreTLS: smtp.security === 'none',
-    auth: smtp.username ? { user: smtp.username, pass: smtp.password } : undefined,
+    host: mail.host,
+    port: mail.port,
+    secure: mail.security === 'tls',
+    requireTLS: mail.security === 'starttls',
+    ignoreTLS: mail.security === 'none',
+    auth: mail.username ? { user: mail.username, pass: mail.password } : undefined,
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,
@@ -36,12 +39,17 @@ async function send(
   text: string,
   html: string,
 ): Promise<void> {
-  if (!config.smtp) {
+  if (!config.mail) {
     // Nothing to send with: leave the operator enough to finish the job themselves.
-    console.warn(`[control] no SMTP configured; "${subject}" for ${to}:\n${text}`);
+    console.warn(`[control] no mailer configured; "${subject}" for ${to}:\n${text}`);
     return;
   }
-  await transport(config.smtp).sendMail({ from: config.smtp.from, to, subject, text, html });
+  const t = transport(config.mail);
+  try {
+    await t.sendMail({ from: config.mail.from, to, subject, text, html });
+  } finally {
+    t.close();
+  }
 }
 
 export async function sendVerification(

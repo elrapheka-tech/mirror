@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import path from 'node:path';
 
+import { cleanMailerUrl } from '@mirror/signaling/mail-api';
+
 export interface ControlConfig {
   host: string;
   port: number;
@@ -76,16 +78,34 @@ export interface ControlConfig {
   /** Sign-ups allowed from one address per hour. */
   signupsPerHour: number;
 
-  /** Verification and welcome email. Without a host, links are logged for an operator instead. */
-  smtp: {
-    host: string;
-    port: number;
-    security: 'tls' | 'starttls' | 'none';
-    username: string;
-    password: string;
-    from: string;
-  } | null;
+  /** Verification and welcome email. Without one, links are logged for an operator instead. */
+  mail: MailDelivery | null;
+  /**
+   * Whether each instance is given the mailer too, so its admin need not set one up. Only the
+   * API mailer travels: an instance reads no SMTP settings from its environment.
+   */
+  shareMailWithInstances: boolean;
 }
+
+/** How the control plane's own two messages leave. */
+export type MailDelivery =
+  | {
+      transport: 'api';
+      /** The mailer's address, e.g. https://mailer.example.com. */
+      url: string;
+      /** That mail server's API key. */
+      key: string;
+      from: string;
+    }
+  | {
+      transport: 'smtp';
+      host: string;
+      port: number;
+      security: 'tls' | 'starttls' | 'none';
+      username: string;
+      password: string;
+      from: string;
+    };
 
 /** What an org may use in a calendar month. 0 means no limit. */
 export interface UsageLimits {
@@ -119,6 +139,41 @@ function list(env: NodeJS.ProcessEnv, key: string): string[] {
     .split(',')
     .map((v) => v.trim())
     .filter(Boolean);
+}
+
+/**
+ * The mailer, API first: it is the one that works from a host whose outgoing SMTP ports are
+ * closed. With neither, the control plane writes its links to the log instead.
+ */
+function chooseMailer(
+  env: NodeJS.ProcessEnv,
+  security: 'tls' | 'starttls' | 'none',
+): MailDelivery | null {
+  const from = str(env, 'CONTROL_SMTP_FROM', 'Mirror <noreply@localhost>');
+  const apiRaw = str(env, 'CONTROL_SMTP_API_URL', '');
+  const key = str(env, 'CONTROL_SMTP_API_KEY', '');
+  if (apiRaw || key) {
+    // Half of a mailer is a typo, not a choice, and silently logging links instead would hide it.
+    if (!apiRaw || !key) {
+      throw new Error('CONTROL_SMTP_API_URL and CONTROL_SMTP_API_KEY must both be set');
+    }
+    const url = cleanMailerUrl(apiRaw);
+    if (!url)
+      throw new Error(
+        'CONTROL_SMTP_API_URL must be a full URL, such as https://mailer.example.com',
+      );
+    return { transport: 'api', url, key, from };
+  }
+  if (!env.CONTROL_SMTP_HOST) return null;
+  return {
+    transport: 'smtp',
+    host: env.CONTROL_SMTP_HOST,
+    port: num(env, 'CONTROL_SMTP_PORT', security === 'tls' ? 465 : 587),
+    security,
+    username: str(env, 'CONTROL_SMTP_USERNAME', ''),
+    password: str(env, 'CONTROL_SMTP_PASSWORD', ''),
+    from,
+  };
 }
 
 export function loadControlConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig {
@@ -183,15 +238,7 @@ export function loadControlConfig(env: NodeJS.ProcessEnv = process.env): Control
     quotaEnforce: bool(env, 'CONTROL_QUOTA_ENFORCE', true),
     signupsPerHour: Math.max(1, num(env, 'CONTROL_SIGNUPS_PER_HOUR', 5)),
 
-    smtp: env.CONTROL_SMTP_HOST
-      ? {
-          host: env.CONTROL_SMTP_HOST,
-          port: num(env, 'CONTROL_SMTP_PORT', security === 'tls' ? 465 : 587),
-          security,
-          username: str(env, 'CONTROL_SMTP_USERNAME', ''),
-          password: str(env, 'CONTROL_SMTP_PASSWORD', ''),
-          from: str(env, 'CONTROL_SMTP_FROM', 'Mirror <noreply@localhost>'),
-        }
-      : null,
+    mail: chooseMailer(env, security),
+    shareMailWithInstances: bool(env, 'CONTROL_SMTP_SHARE_WITH_INSTANCES', true),
   };
 }

@@ -56,7 +56,7 @@ import {
   requestTranscript,
   serveRecordingFile,
 } from './recordings.ts';
-import { SettingsStore, type SettingsPatch } from './settings.ts';
+import { emailFromEnv, SettingsStore, type SettingsPatch } from './settings.ts';
 import { WorkerPool } from './workers.ts';
 
 const config = loadConfig();
@@ -130,6 +130,8 @@ const settings = new SettingsStore(config.settingsFile, {
     transcribe: envProvider('TRANSCRIBE', config.aiDefaults.transcribe, TRANSCRIBE_PROVIDERS),
     notes: envProvider('NOTES', config.aiDefaults.notes, NOTES_PROVIDERS),
   },
+  // A mailer from the environment, until an admin saves something else in Settings > Server.
+  email: emailFromEnv(),
 });
 const calendarSync = new CalendarSync(config.calendarSyncFile, jwtSecret, () => settings.get().calendarApps);
 // Calendar apps' accept and decline replies, read from the reply mailbox when one is set up.

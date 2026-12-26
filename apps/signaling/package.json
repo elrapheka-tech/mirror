@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/main.ts",
-    "./accounts": "./src/accounts.ts"
+    "./accounts": "./src/accounts.ts",
+    "./mail-api": "./src/mail-api.ts"
   },
   "dependencies": {
     "@mirror/egress": "workspace:*",

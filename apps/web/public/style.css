@@ -1561,6 +1561,15 @@ select.input {
 .ai-row .field.wide {
   grid-column: span 2;
 }
+#em-smtp,
+#em-api {
+  display: grid;
+  gap: 16px;
+}
+#em-smtp[hidden],
+#em-api[hidden] {
+  display: none;
+}
 .ai-actions {
   display: flex;
   flex-wrap: wrap;

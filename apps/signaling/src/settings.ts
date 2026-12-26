@@ -15,6 +15,8 @@ import {
   type TranscribeProvider,
 } from '@mirror/egress';
 
+import { cleanMailerUrl } from './mail-api.ts';
+
 export interface AiProviderSetting {
   provider: string;
   /** Empty means the provider's default model. */
@@ -28,12 +30,19 @@ export interface AiProviderSetting {
 
 /** Outgoing mail for meeting invitations. */
 export interface EmailSetting {
+  /** How a message leaves: an SMTP server, or a Postal mailer's HTTP API. */
+  transport: 'smtp' | 'api';
+  /** The SMTP server. Kept, but unused, while the transport is "api". */
   host: string;
   port: number;
   /** "tls" connects encrypted (usually 465), "starttls" upgrades (usually 587), "none" never encrypts. */
   security: 'tls' | 'starttls' | 'none';
   username: string;
   password: string;
+  /** The mailer's address, e.g. "https://mailer.example.com". Only read when transport is "api". */
+  apiUrl: string;
+  /** That mail server's API key. Only read when transport is "api". */
+  apiKey: string;
   /** The From address, e.g. "Mirror <meetings@example.com>". */
   from: string;
   /**
@@ -79,8 +88,9 @@ export interface PublicSettings {
     notes: (Omit<AiProviderSetting, 'apiKey'> & { hasKey: boolean; hasPassword: boolean }) | null;
   };
   email:
-    | (Omit<EmailSetting, 'password' | 'replies'> & {
+    | (Omit<EmailSetting, 'password' | 'apiKey' | 'replies'> & {
         hasPassword: boolean;
+        hasApiKey: boolean;
         replies: (Omit<ReplyMailbox, 'password'> & { hasPassword: boolean }) | null;
       })
     | null;
@@ -119,28 +129,104 @@ function cleanReplies(next: Partial<ReplyMailbox>, saved: ReplyMailbox | null): 
   return { address, host, port, security, username, password };
 }
 
-function cleanEmail(
-  next: Partial<Omit<EmailSetting, 'replies'>> & { replies?: Partial<ReplyMailbox> | null },
-  saved: EmailSetting | null,
-): EmailSetting {
+type EmailPatch = Partial<Omit<EmailSetting, 'replies'>> & { replies?: Partial<ReplyMailbox> | null };
+
+/** The SMTP half. Checked only when that is the transport; otherwise what was saved is carried over. */
+function cleanSmtp(next: EmailPatch, saved: EmailSetting | null) {
   const host = String(next.host ?? saved?.host ?? '').trim();
   if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('Enter the mail server, such as smtp.example.com.');
   const security = (next.security ?? saved?.security ?? 'starttls') as EmailSetting['security'];
   if (!['tls', 'starttls', 'none'].includes(security)) throw new Error('Security must be tls, starttls, or none.');
   const port = Number(next.port ?? saved?.port ?? (security === 'tls' ? 465 : 587));
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The port must be a number from 1 to 65535.');
-  const from = String(next.from ?? saved?.from ?? '').trim();
-  if (!/@/.test(from)) throw new Error('Enter the From address, such as Mirror <meetings@example.com>.');
   const username = String(next.username ?? saved?.username ?? '').trim();
   const samePlace = saved && saved.host === host && saved.username === username;
   const password = next.password !== undefined ? String(next.password) : samePlace ? saved.password : '';
+  return { host, port, security, username, password };
+}
+
+/** The mailer-API half, the same way round. */
+function cleanApi(next: EmailPatch, saved: EmailSetting | null) {
+  const apiUrl = cleanMailerUrl(String(next.apiUrl ?? saved?.apiUrl ?? ''));
+  if (!apiUrl) throw new Error('Enter the mailer address, such as https://mailer.example.com.');
+  // The browser never sees the saved key, so an empty field keeps it for the same mailer.
+  const typed = next.apiKey !== undefined ? String(next.apiKey).trim() : '';
+  const apiKey = typed || (saved?.apiUrl === apiUrl ? (saved?.apiKey ?? '') : '');
+  if (!apiKey) throw new Error('Enter the mailer’s server API key.');
+  return { apiUrl, apiKey };
+}
+
+function cleanEmail(next: EmailPatch, saved: EmailSetting | null): EmailSetting {
+  const transport = (next.transport ?? saved?.transport ?? 'smtp') as EmailSetting['transport'];
+  if (transport !== 'smtp' && transport !== 'api') throw new Error('Send with either an SMTP server or a mailer API.');
+  const from = String(next.from ?? saved?.from ?? '').trim();
+  if (!/@/.test(from)) throw new Error('Enter the From address, such as Mirror <meetings@example.com>.');
   const replies =
     next.replies === undefined
       ? (saved?.replies ?? null)
       : next.replies === null
         ? null
         : cleanReplies(next.replies, saved?.replies ?? null);
-  return { host, port, security, username, password, from, replies };
+  // Only the chosen transport is checked; the other one's details are kept so switching back
+  // does not mean typing them again.
+  return {
+    transport,
+    ...(transport === 'smtp' ? cleanSmtp(next, saved) : savedSmtp(saved)),
+    ...(transport === 'api' ? cleanApi(next, saved) : { apiUrl: saved?.apiUrl ?? '', apiKey: saved?.apiKey ?? '' }),
+    from,
+    replies,
+  };
+}
+
+/** The SMTP fields as last saved, or empty ones: what a setting sending through the API carries. */
+function savedSmtp(saved: EmailSetting | null) {
+  return {
+    host: saved?.host ?? '',
+    port: saved?.port ?? 587,
+    security: saved?.security ?? ('starttls' as const),
+    username: saved?.username ?? '',
+    password: saved?.password ?? '',
+  };
+}
+
+/**
+ * A setting read back from disk, with the fields added since it was written: before the mailer
+ * API every saved setting was SMTP, so that is what an older file means.
+ */
+function normalizeEmail(saved: Partial<EmailSetting>): EmailSetting {
+  return {
+    transport: saved.transport === 'api' ? 'api' : 'smtp',
+    host: saved.host ?? '',
+    port: saved.port ?? 587,
+    security: saved.security ?? 'starttls',
+    username: saved.username ?? '',
+    password: saved.password ?? '',
+    apiUrl: saved.apiUrl ?? '',
+    apiKey: saved.apiKey ?? '',
+    from: saved.from ?? '',
+    replies: saved.replies ?? null,
+  };
+}
+
+/**
+ * The mailer an operator set in the environment, used until an admin saves something else. This
+ * is how an instance the control plane creates can send invitations with nothing to fill in.
+ */
+export function emailFromEnv(env: NodeJS.ProcessEnv = process.env): EmailSetting | null {
+  const apiUrl = cleanMailerUrl(env.SMTP_API_URL ?? '');
+  const apiKey = (env.SMTP_API_KEY ?? '').trim();
+  const from = (env.SMTP_FROM ?? '').trim();
+  if (!apiUrl || !apiKey) {
+    if (env.SMTP_API_URL || env.SMTP_API_KEY) {
+      console.warn('[signaling] SMTP_API_URL and SMTP_API_KEY are both needed; email stays off.');
+    }
+    return null;
+  }
+  if (!/@/.test(from)) {
+    console.warn('[signaling] SMTP_FROM must be an address, such as Mirror <meetings@example.com>; email stays off.');
+    return null;
+  }
+  return normalizeEmail({ transport: 'api', apiUrl, apiKey, from });
 }
 
 function cleanCalendarApp(name: string, next: Partial<CalendarAppSetting>, saved: CalendarAppSetting | null): CalendarAppSetting {
@@ -238,7 +324,7 @@ export class SettingsStore {
         if ('transcribe' in saved.ai) this.current.ai.transcribe = saved.ai.transcribe ?? null;
         if ('notes' in saved.ai) this.current.ai.notes = saved.ai.notes ?? null;
       }
-      if ('email' in saved) this.current.email = saved.email ? { ...saved.email, replies: saved.email.replies ?? null } : null;
+      if ('email' in saved) this.current.email = saved.email ? normalizeEmail(saved.email) : null;
       if (saved.calendarApps && typeof saved.calendarApps === 'object') {
         this.current.calendarApps = {
           google: saved.calendarApps.google ?? null,
@@ -261,9 +347,10 @@ export class SettingsStore {
       recordingEnabled: this.current.recordingEnabled,
       ai: { transcribe: hide(this.current.ai.transcribe), notes: hide(this.current.ai.notes) },
       email: this.current.email
-        ? (({ password, replies, ...rest }) => ({
+        ? (({ password, apiKey, replies, ...rest }) => ({
             ...rest,
             hasPassword: Boolean(password),
+            hasApiKey: Boolean(apiKey),
             replies: replies ? (({ password: p, ...r }) => ({ ...r, hasPassword: Boolean(p) }))(replies) : null,
           }))(this.current.email)
         : null,

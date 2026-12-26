@@ -138,6 +138,28 @@ containers it creates and lets Coolify's Traefik pick them up.
    Set `CONTROL_APP_HOST` as well as `CONTROL_PUBLIC_URL`. They are the same hostname twice —
    compose builds the Traefik router rule from it and cannot strip a scheme itself.
 
+   **Set a mailer too.** A sign-up is finished by following a link sent to the address given, so
+   without one the control plane writes that link to its log and you paste it to the person
+   yourself. Point it at a [Postal](https://postalserver.io) mailer's HTTP API, which works from
+   a host that blocks outgoing SMTP ports:
+
+   ```sh
+   CONTROL_SMTP_API_URL=https://mailer.example.com
+   CONTROL_SMTP_API_KEY=...        # that mail server > Credentials > API, in Postal
+   CONTROL_SMTP_FROM=Mirror <no-reply@example.com>
+   ```
+
+   Both the URL and the key are needed, or the control plane refuses to start rather than quietly
+   logging links instead. `CONTROL_SMTP_HOST` and its companions still work for an SMTP server,
+   and are used when no mailer is set.
+
+   Every instance is handed the same mailer as `SMTP_API_URL`, `SMTP_API_KEY` and `SMTP_FROM`, so
+   meeting invitations work in each org with nothing for its admin to fill in. The address stays
+   the one above, because that is the domain the mailer may send for; only the name in front of
+   it becomes the org's, so Acme's invitations come from `Acme Inc <no-reply@example.com>`. An
+   admin can still replace it under Settings > Server > Email, and
+   `CONTROL_SMTP_SHARE_WITH_INSTANCES=false` keeps the mailer for the control plane alone.
+
 7. **Build and start the control plane**, as a labelled container on the same network as the
    instances it creates:
 
@@ -267,7 +289,8 @@ configuration).
 ## What a sign-up does
 
 1. `POST /api/signup` registers an owner and an org, both unbuilt, and emails a confirmation
-   link. Nothing is provisioned yet, so a typo costs nothing.
+   link (with no mailer configured, writes it to the log). Nothing is provisioned yet, so a typo
+   costs nothing.
 2. Following the link confirms the address, signs the owner in, and starts the build.
 3. The build allocates a media port block, generates `JWT_SECRET`, `API_KEY` and
    `ADMIN_API_KEY`, creates two volumes, **seeds the admin account**, starts the container with

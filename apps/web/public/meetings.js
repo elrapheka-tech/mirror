@@ -1437,6 +1437,11 @@ function fillServerCards(settings) {
   savedEmail = settings.email;
   savedApps = settings.calendarApps;
   const e = settings.email;
+  $('#em-transport').value = e?.transport ?? 'smtp';
+  showEmailTransport();
+  $('#em-api-url').value = e?.apiUrl ?? '';
+  $('#em-api-key').value = '';
+  $('#em-api-key').placeholder = e?.hasApiKey ? '•••••••• saved' : '';
   $('#em-host').value = e?.host ?? '';
   $('#em-security').value = e?.security ?? 'starttls';
   $('#em-port').value = e ? String(e.port) : '';
@@ -1455,7 +1460,7 @@ function fillServerCards(settings) {
   $('#em-test').disabled = !e;
   $('#em-off').hidden = !e;
   $('#em-status').textContent = e
-    ? `Sending from ${e.from}${r ? `; reading replies at ${r.address}` : ''}`
+    ? `Sending from ${e.from} through ${e.transport === 'api' ? e.apiUrl : e.host}${r ? `; reading replies at ${r.address}` : ''}`
     : 'Off: invitations are not emailed.';
   $('#app-g-id').value = settings.calendarApps.google?.clientId ?? '';
   $('#app-g-secret').value = '';
@@ -1482,6 +1487,13 @@ async function saveSettings(patch, statusEl, errorEl) {
   }
 }
 
+// One of the two halves at a time: an SMTP server, or a mailer's API.
+function showEmailTransport() {
+  const api = $('#em-transport').value === 'api';
+  $('#em-smtp').hidden = api;
+  $('#em-api').hidden = !api;
+}
+$('#em-transport').addEventListener('change', showEmailTransport);
 $('#em-security').addEventListener('change', () => {
   if (!$('#em-port').value || ['465', '587', '25'].includes($('#em-port').value)) {
     $('#em-port').value = $('#em-security').value === 'tls' ? '465' : $('#em-security').value === 'starttls' ? '587' : '25';
@@ -1494,14 +1506,19 @@ $('#em-r-security').addEventListener('change', () => {
 });
 $('#email-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  const email = {
-    host: $('#em-host').value.trim(),
-    security: $('#em-security').value,
-    port: Number($('#em-port').value || ($('#em-security').value === 'tls' ? 465 : 587)),
-    username: $('#em-user').value.trim(),
-    from: $('#em-from').value.trim(),
-  };
-  if ($('#em-pass').value) email.password = $('#em-pass').value;
+  const transport = $('#em-transport').value;
+  const email = { transport, from: $('#em-from').value.trim() };
+  if (transport === 'api') {
+    email.apiUrl = $('#em-api-url').value.trim();
+    // Left empty, the saved key is kept.
+    if ($('#em-api-key').value) email.apiKey = $('#em-api-key').value;
+  } else {
+    email.host = $('#em-host').value.trim();
+    email.security = $('#em-security').value;
+    email.port = Number($('#em-port').value || ($('#em-security').value === 'tls' ? 465 : 587));
+    email.username = $('#em-user').value.trim();
+    if ($('#em-pass').value) email.password = $('#em-pass').value;
+  }
   const address = $('#em-r-address').value.trim();
   if (!address) email.replies = null;
   else {

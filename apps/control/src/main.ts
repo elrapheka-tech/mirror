@@ -703,8 +703,10 @@ async function start(): Promise<void> {
   meter = new Meter(store, usage, config);
 
   for (const problem of await preflight(config)) console.warn(`[control] ${problem}`);
-  if (!config.smtp) {
-    console.warn('[control] no SMTP configured: confirmation links are written to this log.');
+  if (!config.mail) {
+    console.warn('[control] no mailer configured: confirmation links are written to this log.');
+  } else if (config.mail.transport === 'api') {
+    console.log(`[control] email goes through ${config.mail.url} as ${config.mail.from}`);
   }
 
   const server = http.createServer((req, res) => {
